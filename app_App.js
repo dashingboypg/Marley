@@ -14,7 +14,7 @@ import Alerts from './src/alerts';
 import Account from './src/account';
 
 const KEY = 'marley_session';
-const TABS = [['home', 'Home'], ['bot', 'Bot'], ['strategy', 'Strategy'], ['analyze', 'Analyze'], ['alerts', 'Alerts'], ['account', 'Account']];
+const TABS = [['home', 'Home', '\u{1F3E0}'], ['bot', 'Bot', '\u{1F916}'], ['strategy', 'Strategy', '\u{1F3AF}'], ['analyze', 'Analyze', '\u{1F4CA}'], ['alerts', 'Alerts', '\u{1F514}'], ['account', 'Account', '\u{1F464}']];
 
 export default function App() {
   const [boot, setBoot] = useState(true);
@@ -114,6 +114,7 @@ function Main({ session, setSession }) {
   return h(View, { style: { flex: 1 } },
     h(View, { style: { flex: 1 } }, body),
     h(View, { style: { flexDirection: 'row', borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.card } },
-      TABS.map(([k, t]) => h(Pressable, { key: k, onPress: () => setTab(k), style: { flex: 1, paddingVertical: 14, alignItems: 'center' } },
-        h(Text, { style: { color: tab === k ? C.sky : C.dim, fontWeight: tab === k ? '700' : '500', fontSize: 12 } }, t)))));
+      TABS.map(([k, t, icon]) => h(Pressable, { key: k, onPress: () => setTab(k), style: { flex: 1, paddingVertical: 8, alignItems: 'center' } },
+        h(Text, { style: { fontSize: 20, opacity: tab === k ? 1 : 0.45 } }, icon),
+        h(Text, { style: { color: tab === k ? C.sky : C.dim, fontWeight: tab === k ? '700' : '500', fontSize: 11, marginTop: 2 } }, t)))));
 }

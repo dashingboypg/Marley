@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { num, money, signed, px, cycleNet, freeLots, ladderTable, buyLevels, risk, gridCapital, calcCapital, planRange, moneyLeft, onePassProfit, cyclesProfit, daysAtPace, span, dueNow, ago, bucketLabel, marginFor } from './app_logic.js';
+import { num, dayLabel, money, signed, px, cycleNet, freeLots, ladderTable, buyLevels, risk, gridCapital, calcCapital, planRange, moneyLeft, onePassProfit, cyclesProfit, daysAtPace, span, dueNow, ago, bucketLabel, marginFor } from './app_logic.js';
 
 assert.equal(num('1,234.5'), 1234.5); assert.equal(num('abc', 7), 7); assert.equal(num(null), null);
 assert.equal(money(-3.456), '-$3.46'); assert.equal(signed(2), '+$2.00'); assert.equal(signed(-0.1), '-$0.10');
+assert.equal(money(1234567.891), '$1,234,567.89'); assert.equal(money(999.5, 0), '$1,000'); assert.equal(signed(-12345.6), '-$12,345.60'); assert.equal(money(0), '$0.00');
+assert.equal(dayLabel('2026-12-28'), 'Mon 28 Dec'); assert.equal(dayLabel('2027-01-01'), 'Fri 1 Jan'); assert.equal(dayLabel('x'), 'x');
 assert.equal(px(39.375), '39.375'); assert.equal(px(120.5), '120.50'); assert.equal(px(2.26), '2.26');
 
 // 1 lot SOXL: 0.1 contract, counter step 1, price 40: gross 0.10, fees 2*40*0.1*0.000236 = 0.001888

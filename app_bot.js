@@ -4,6 +4,7 @@ import { C, PAD } from './theme';
 import { h, Card, Row, Label, Big, T, Btn, Chip, Field, Msg, Gap, Dot, Progress, Spin } from './ui';
 import { api, memo } from './api';
 import InstrumentPicker from './picker';
+import DailyCard from './daily';
 import { num, money, signed, px, cycleNet, freeLots, ladderTable, buyLevels, risk, dueNow, calcCapital, daysAtPace, span } from './logic';
 
 const FIELDS = [
@@ -173,6 +174,8 @@ export default function Bot({ names, selected, setSelected, row, act, busy, refr
 
       due > 0 && !running ? h(Card, null,
         h(T, null, `${due} held lot${due === 1 ? ' is' : 's are'} already above its sell price. ${due === 1 ? 'It sells' : 'They sell'} as soon as the bot starts.`)) : null,
+
+      hasRecord ? h(DailyCard, { name, reload: st ? st.cycles_done : 0 }) : null,
 
       // ---- free lots
       fl ? h(Card, null,

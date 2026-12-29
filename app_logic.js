@@ -7,17 +7,27 @@ export const num = (v, d = null) => {
   return Number.isFinite(x) ? x : d;
 };
 
+const group = (txt) => txt.replace(/\B(?=(\d{3})+(?!\d))/g, ',');          // 1234567.5 -> 1,234,567.5 (digits before the dot only)
+const fixed = (v, d) => { const [a, b] = Math.abs(v).toFixed(d).split('.'); return group(a) + (b ? '.' + b : ''); };
+
 export const money = (x, d = 2) => {
   const v = num(x);
   if (v === null) return '-';
-  const s = Math.abs(v).toFixed(d);
-  return (v < 0 ? '-$' : '$') + s;
+  return (v < 0 ? '-$' : '$') + fixed(v, d);
 };
 
 export const signed = (x, d = 2) => {
   const v = num(x);
   if (v === null) return '-';
-  return (v >= 0 ? '+' : '-') + '$' + Math.abs(v).toFixed(d);
+  return (v >= 0 ? '+' : '-') + '$' + fixed(v, d);
+};
+
+// "2026-12-28" -> "Mon 28 Dec" (no time zones involved: the server already works in India time)
+export const dayLabel = (iso) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+  if (!m) return String(iso || '');
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getUTCDay()] + ' ' + (+m[3]) + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+m[2] - 1];
 };
 
 export const px = (x) => {

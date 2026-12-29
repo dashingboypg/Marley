@@ -4,6 +4,7 @@ os.environ["MARLEY_API_DIR"] = os.path.join(_tmp, "state-api")
 os.environ["MARLEY_API_NO_APP"] = "1"
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import marley_api as m
+from botstore import BotStore, read_settings, write_settings
 
 
 class FakeSecrets:
@@ -216,12 +217,14 @@ NEW = {"label": "Sub1", "api_key": "NEWKEY12345", "api_secret": "NEWSECRET12345"
 
 
 def test_add_account_saves_to_aws_and_links_user():
+    _fresh_base()
     c, sec, _ = setup()
     _, h = login(c)
     r = c.post("/api/accounts", headers=h, json=NEW)
     assert r.status_code == 201 and r.get_json()["name"] == "bhavu-Sub1"
     assert "NEWKEY" not in json.dumps(r.get_json()) and "NEWSECRET" not in json.dumps(r.get_json())
-    d = sec.d["bhavu-Sub1"]
+    assert sec.d["bhavu-Sub1"] == {"API_Key": "NEWKEY12345", "API_Secret": sec.d["bhavu-Sub1"]["API_Secret"]}    # AWS holds keys only
+    d = BotStore(sec, lambda: m.BASE).get("bhavu-Sub1")                       # settings come from the bot's own file
     assert d["API_Key"] == "NEWKEY12345" and d["Symbol"] == "SOXLBUSD" and d["Counter_Step"] == "1"
     assert d["Max_Position"] == "50" and d["Leverage"] == "4.5" and d["Order_Size"] == "1"
     assert m.load_users()["bhavu"]["bots"] == ["BhavuSox", "bhavu-Sub1"]
@@ -408,7 +411,8 @@ def test_keys_first_then_settings_then_start():
     assert r.status_code == 400 and "finish the setup" in r.get_json()["error"] and not calls
     r = c.put(f"/api/bots/{name}/settings", headers=h, json={"settings": {"Symbol": "soxlbusd", "Step": "1", "Max_Position": "50", "Leverage": "3"}})
     assert r.status_code == 200 and r.get_json()["setup_needed"] == []
-    assert sec.d[name]["Symbol"] == "SOXLBUSD" and sec.d[name]["API_Key"] == "NEWKEY1234"
+    assert set(sec.d[name]) == {"API_Key", "API_Secret"}                      # still keys only in AWS
+    assert read_settings(m.BASE, name)["Symbol"] == "SOXLBUSD" and read_settings(m.BASE, name)["Account"] == name
     assert c.post(f"/api/bots/{name}/start", headers=h, json={}).status_code == 200 and calls[-1][0] == "start"
 
 
@@ -618,7 +622,9 @@ def test_new_bot_on_an_existing_account():
     _, h = login(c)
     r = c.post("/api/accounts/clone", headers=h, json={"from": "BhavuSox", "label": "Eth", "symbol": "ethusd"})
     assert r.status_code == 201 and r.get_json()["name"] == "bhavu-Eth"
-    assert sec.d["bhavu-Eth"] == {"API_Key": "KEY123", "API_Secret": "SEC456", "Symbol": "ETHUSD"}
+    assert "bhavu-Eth" not in sec.d                                            # no new secret: it uses BhavuSox's keys
+    assert read_settings(m.BASE, "bhavu-Eth") == {"Symbol": "ETHUSD", "Account": "BhavuSox"}
+    assert c.get("/api/bots/bhavu-Eth/settings", headers=h).get_json()["symbol"] == "ETHUSD"
     assert "bhavu-Eth" in c.get("/api/me", headers=h).get_json()["bots"]
     # the same instrument on the same keys is refused
     r = c.post("/api/accounts/clone", headers=h, json={"from": "BhavuSox", "label": "Two", "symbol": "ETHUSD"})
@@ -629,3 +635,45 @@ def test_new_bot_on_an_existing_account():
     assert c.post("/api/accounts/clone", headers=h, json={"from": "SKSNXX", "label": "X", "symbol": "BTCUSD"}).status_code == 404       # not yours
     assert c.post("/api/accounts/clone", headers=h, json={"from": "BhavuSox", "label": "Bad", "symbol": "NOPE"}).status_code == 400
     assert c.post("/api/accounts/clone", headers=h, json={"from": "BhavuSox", "label": "a b", "symbol": "BTCUSD"}).status_code == 400
+
+
+def test_daily_profit_list_and_money_warning():
+    _fresh_base()
+    m.API_DIR = os.path.join(m.BASE, "state-api"); os.makedirs(m.API_DIR, exist_ok=True)
+    m.record_daily("BhavuSox", 100.0, 10, today="2026-12-27")
+    m.record_daily("BhavuSox", 103.0, 12, today="2026-12-27")
+    m.record_daily("BhavuSox", 104.0, 13, today="2026-12-28")
+    m.record_daily("BhavuSox", 110.5, 20, today="2026-12-28")
+    m.record_daily("SKSNXX", 5.0, 1, today="2026-12-28")
+    m.record_daily("SKSNXX", 7.0, 3, today="2026-12-28")
+    r = m.daily_list(["BhavuSox"], 14)
+    assert r["since"] == "2026-12-27"
+    assert r["days"][0] == {"date": "2026-12-28", "profit": 7.5, "cycles": 8}         # since the end of the day before
+    assert r["days"][1] == {"date": "2026-12-27", "profit": 3.0, "cycles": 2}         # first day: since first seen
+    both = m.daily_list(["BhavuSox", "SKSNXX"], 14)["days"][0]
+    assert both == {"date": "2026-12-28", "profit": 9.5, "cycles": 10}
+    assert m.daily_list(["Nobody"])["days"] == []
+
+
+def test_daily_endpoints_need_login_and_ownership():
+    _fresh_base()
+    m.API_DIR = os.path.join(m.BASE, "state-api"); os.makedirs(m.API_DIR, exist_ok=True)
+    c, sec, _ = setup()
+    assert c.get("/api/daily").status_code == 401
+    _, h = login(c)
+    m.record_daily("BhavuSox", 1.0, 1, today="2026-12-28")
+    assert c.get("/api/daily", headers=h).get_json()["days"][0]["date"] == "2026-12-28"
+    assert c.get("/api/bots/BhavuSox/daily", headers=h).status_code == 200
+    assert c.get("/api/bots/SKSNXX/daily", headers=h).status_code == 404
+
+
+def test_money_warning_only_counts_running_bots():
+    _fresh_base()
+    c, sec, _ = setup(active=lambda n: n == "BhavuSox")
+    _, h = login(c)
+    r = c.get("/api/accounts/money", headers=h).get_json()["accounts"]
+    assert len(r) == 1 and r[0]["bots"] == ["BhavuSox"] and r[0]["balance"] == 500.0
+    assert isinstance(r[0]["need"], float) and r[0]["short"] == (r[0]["need"] > 500.0)
+    c2, _, _ = setup(active=lambda n: False)
+    _, h2 = login(c2)
+    assert c2.get("/api/accounts/money", headers=h2).get_json()["accounts"] == []      # nothing running: nothing to warn about

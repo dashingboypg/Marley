@@ -82,7 +82,7 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
   }, [symbol, levels, step, top]);
 
   const running = !isNew && ((row && row.running) || (ctx && ctx.running));
-  const ready = plan && plan.fits && plan.levels >= 1 && (!isNew || (label.trim() && symbol && from)) && symbol && !running;
+  const ready = plan && plan.fits && plan.levels >= 1 && (!isNew || (label.trim() && symbol && from)) && symbol;
   const bottomUsed = plan ? plan.bottomUsed : null;
   const maxPos = plan ? plan.levels * lotsPer : 0;
 
@@ -92,33 +92,35 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
       `Buy from ${px(top)} down to ${px(bottomUsed)} (${plan.levels} levels)`,
       `Step ${px(step)}, ${lotsPer} lot${lotsPer === 1 ? '' : 's'} per level, up to ${maxPos} lots`,
       `Leverage ${lev}x (set the same on Delta)`,
+      ...(running ? [`${target} is running: it will be stopped (its orders cancelled), changed and started again.`] : []),
       `Keep at least ${money(plan.keep, 0)} on the account`,
     ];
     if (left !== null && left < 0) lines.push(`WARNING: the account is short by about ${money(-left, 0)}.`);
     if (price && Math.abs(top - price) > step) lines.push(`The bot starts from the current price ${px(price)}, not from ${px(top)}.`);
-    Alert.alert(isNew ? `Create ${label.trim()} and start?` : `Save and start ${target}?`, lines.join('\n'),
-      [{ text: 'Cancel', style: 'cancel' }, { text: 'Save and start', onPress: go }]);
+    Alert.alert(isNew ? `Create ${label.trim()} and start?` : running ? `Stop, apply and restart ${target}?` : `Save and start ${target}?`, lines.join('\n'),
+      [{ text: 'Cancel', style: 'cancel' }, { text: running ? 'Stop, apply and restart' : 'Save and start', onPress: go }]);
   }
 
   async function go() {
     setBusy(true); setMsg(null);
-    let name = target;
+    let name = target, didStop = false;
     try {
       if (isNew) {
         const r = await api.cloneAccount(from, label.trim(), symbol);
         name = r.name;
         await refreshBots();
       }
+      if (running) { setMsg({ kind: 'info', text: 'Stopping the bot...' }); await api.stop(name); didStop = true; }
       const settings = { Step: fix(step), Counter_Step: fix(step), Order_Size: String(lotsPer), Max_Position: String(maxPos), Leverage: String(lev), Floor_Price: fix(bottomUsed) };
       if (!isNew && !ownSymbol && symbol) settings.Symbol = symbol;
       await api.saveSettings(name, settings);
       await api.start(name);
       await refreshBots();
-      Alert.alert('Started', `${name} is trading ${symbol} with this plan.`);
+      Alert.alert(running ? 'Restarted' : 'Started', `${name} is trading ${symbol} with this plan.`);
       onOpenBot(name);
     } catch (e) {
       const fl = e.fields ? ' ' + Object.entries(e.fields).map(([k, v]) => `${k}: ${v}`).join('; ') : '';
-      setMsg({ kind: 'error', text: (isNew && name !== target ? `The bot ${name} was created, but: ` : '') + e.message + fl });
+      setMsg({ kind: 'error', text: (isNew && name !== target ? `The bot ${name} was created, but: ` : '') + e.message + fl + (didStop ? ' The bot was stopped: fix this and press the button again, or start it from the Home screen.' : '') });
       if (isNew && name !== target) { refreshBots(); setTarget(name); }
     } finally { setBusy(false); }
   }
@@ -219,7 +221,7 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
         h(Label, null, isNew ? 'Create the bot and start' : 'Start trading with this plan'),
         h(T, { color: C.dim, size: 13, style: { marginVertical: 6 } },
           `Saves Step ${f.step || '-'}, ${lotsPer} lot${lotsPer === 1 ? '' : 's'} per level, Max position ${maxPos}, Floor ${px(bottomUsed)} and Leverage ${lev}, then starts the bot.`),
-        running ? h(Msg, null, `${target} is running. Stop it first, then apply a new plan.`) : null,
+        running ? h(Msg, null, `${target} is running. One tap stops it (its orders are cancelled), applies this plan and starts it again.`) : null,
         h(Msg, { kind: msg && msg.kind }, msg && msg.text),
-        h(Btn, { title: busy ? 'Working...' : isNew ? 'Create and start' : 'Save and start', kind: 'good', onPress: confirm, disabled: !ready || busy })) : null) : null);
+        h(Btn, { title: busy ? 'Working...' : isNew ? 'Create and start' : running ? 'Stop, apply and restart' : 'Save and start', kind: running ? 'danger' : 'good', onPress: confirm, disabled: !ready || busy })) : null) : null);
 }

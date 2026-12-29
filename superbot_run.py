@@ -12,6 +12,7 @@ import argparse, json, logging, os, time
 from superbot_core import Engine, FillRouter, InstrumentConfig, Ledger, Scoped, SpacingRule
 from reinvest import ReinvestEngine
 from delta_adapter import DeltaClient, DeltaExchange, PROD, TESTNET
+from botstore import read_settings, ACCOUNT_ROW, is_key_row
 
 log = logging.getLogger("superbot")
 
@@ -21,6 +22,20 @@ def load_secret(secret_id, region):
     s = boto3.client("secretsmanager", region_name=region).get_secret_value(SecretId=secret_id)
     d = {k.lower(): v for k, v in json.loads(s["SecretString"]).items()}
     return d["api_key"], d["api_secret"], d
+
+
+def load_bot(name, region, base=None):
+    """(api_key, api_secret, rows) for a bot. New layout: settings from state-NAME/settings.json, keys from the
+    account secret named in it. Old layout (not migrated yet): everything from the secret called NAME."""
+    base = base or os.path.dirname(os.path.abspath(__file__))
+    s = read_settings(base, name)
+    if s is None:
+        return load_secret(name, region)
+    key, sec, d = load_secret(s.get(ACCOUNT_ROW) or name, region)
+    rows = {}                                                      # the account secret supplies the keys only
+    rows.update({k.lower(): v for k, v in s.items() if k != ACCOUNT_ROW})
+    rows["api_key"], rows["api_secret"] = key, sec
+    return key, sec, rows
 
 
 ROWS = ("API_Key", "API_Secret", "Symbol", "Step", "Counter_Step", "Order_Size", "Max_Position", "Leverage",
@@ -390,14 +405,14 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--config")
-    g.add_argument("--secret", help="AWS secret name holding keys AND parameters (Symbol, Step, ...)")
+    g.add_argument("--secret", help="bot name: settings from state-NAME/settings.json (keys from its account secret); old bots: the secret NAME")
     ap.add_argument("--region", default="ap-south-1")
     ap.add_argument("--live", action="store_true", help="use real account (default: demo/testnet)")
     ap.add_argument("--preview", action="store_true", help="show the grid, place nothing")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     if a.secret:
-        key, sec, d = load_secret(a.secret, a.region)
+        key, sec, d = load_bot(a.secret, a.region)
         conf = conf_from_secret(d, a.secret)
         if conf["ignored_rows"]:
             log.warning("ignored rows in secret %s (not used by the bot): %s", a.secret, ", ".join(conf["ignored_rows"]))

@@ -25,6 +25,7 @@ import datetime, getpass, glob, hashlib, hmac, json, logging, os, re, secrets, s
 from typing import Callable, Dict, List, Optional
 
 from flask import Flask, jsonify, request, g
+from botstore import BotStore
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
 log = logging.getLogger("marley.api")
@@ -368,6 +369,66 @@ def day_base(name: str, net: float, cycles: int, today: Optional[str] = None) ->
     return b
 
 
+def record_daily(name: str, net: float, cycles: int, today: Optional[str] = None, keep: int = 400):
+    """Remember each day's first and last profit and cycle count, so the app can list profit per day."""
+    today = today or today_ist()
+    p = os.path.join(API_DIR, "daily.json")
+    try:
+        d = json.load(open(p))
+    except (OSError, ValueError):
+        d = {}
+    days = d.setdefault(name, {})
+    row = days.get(today)
+    if row is None:
+        days[today] = [net, cycles, net, cycles]
+    else:
+        row[2], row[3] = net, cycles
+    for old in sorted(days)[:-keep]:
+        days.pop(old)
+    os.makedirs(API_DIR, exist_ok=True)
+    json.dump(d, open(p + ".tmp", "w"))
+    os.replace(p + ".tmp", p)
+
+
+def daily_list(names, days: int = 14) -> dict:
+    """Profit and cycles per day, newest first, added up over the given bots. A day's profit is the change in the
+    bot's total profit since the end of its previous recorded day (or since it was first seen that day)."""
+    try:
+        d = json.load(open(os.path.join(API_DIR, "daily.json")))
+    except (OSError, ValueError):
+        d = {}
+    total: Dict[str, list] = {}
+    since = None
+    for n in names:
+        rec = d.get(n) or {}
+        prev = None
+        for day in sorted(rec):
+            f_net, f_cyc, l_net, l_cyc = rec[day]
+            b_net, b_cyc = (prev if prev else (f_net, f_cyc))
+            t = total.setdefault(day, [0.0, 0])
+            t[0] += l_net - b_net
+            t[1] += l_cyc - b_cyc
+            prev = (l_net, l_cyc)
+            since = day if since is None or day < since else since
+    rows = [{"date": k, "profit": round(v[0], 4), "cycles": v[1]} for k, v in sorted(total.items(), reverse=True)[:days]]
+    return {"days": rows, "since": since}
+
+
+def record_all(users=None):
+    """Called every few minutes by the server itself, so days are recorded even when nobody opens the app."""
+    users = users if users is not None else load_users()
+    seen = set()
+    for u in users.values():
+        for n in u.get("bots", []):
+            if n in seen:
+                continue
+            seen.add(n)
+            d = read_ledger(n)
+            if d:
+                nums = ledger_numbers(d)
+                record_daily(n, nums["net"], nums["cycles_done"])
+
+
 # ------------------------------------------------------------------ move counting (public candles)
 def simulate_grid(candles, size: float, bucket: int, anchor: Optional[float] = None, max_levels: Optional[int] = None) -> dict:
     """Replay a long-only grid on the candles, along open-low-high-close paths.
@@ -477,12 +538,13 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
     app.config["MAX_CONTENT_LENGTH"] = 32 * 1024
     ser = URLSafeTimedSerializer(sign_key or _signing_key(), salt="marley-login")
     fails: Dict[str, list] = {}                          # key -> [count, locked_until]
-    state = {"sec": secrets_client, "inst": (0, [])}
+    state = {"sec": BotStore(secrets_client, lambda: BASE) if secrets_client is not None else None, "inst": (0, [])}
     setup_cache: Dict[str, tuple] = {}                   # bot -> (time, missing rows)
+    money_cache: Dict[str, tuple] = {}                   # user -> (time, account money rows)
 
     def sec():
         if state["sec"] is None:
-            state["sec"] = AwsSecrets()
+            state["sec"] = BotStore(AwsSecrets(), lambda: BASE)
         return state["sec"]
 
     @app.after_request
@@ -654,6 +716,7 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
             n = ledger_numbers(d)
             n["alerts"] = [plain_alert(a) for a in n["alerts"]] if st != "stopped" else []   # a stopped bot checks nothing
             base = day_base(name, n["net"], n["cycles_done"])
+            record_daily(name, n["net"], n["cycles_done"])
             n["today_net"] = round(n["net"] - base["net"], 4)
             n["today_cycles"] = n["cycles_done"] - base["cycles"]
             n["price"] = price(n["symbol"]) if n["symbol"] else None
@@ -950,6 +1013,74 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
         log.warning("user %s: removed account %s", g.name, name)
         return jsonify({"ok": True})
 
+    def need_of(other, d0, key, secret):
+        """(lots held, projected_need dict) for one bot, from its settings d0 (lower-case rows). Raises if not set up."""
+        osym = str(d0.get("symbol") or "").upper()
+        oprice, oc = price(osym), contract(osym)
+        if not (osym and oprice and oc and float(d0.get("step") or 0) > 0):
+            raise ValueError("not set up yet")
+        try:
+            v = delta_view(key, secret, osym)
+            held, entry = v["lots"], v["entry"]
+        except Exception:
+            led = read_ledger(other)
+            held = ledger_numbers(led)["held_lots"] if led else 0
+            entry = 0.0
+        return held, projected_need(held, entry, oprice, float(d0.get("step")), int(float(d0.get("max_position") or 0)),
+                                    float(d0.get("floor_price") or 0), float(d0.get("leverage") or 1), oc)
+
+    # ---- profit per day (all of this login's bots, or one bot)
+    @app.get("/api/daily")
+    @auth
+    def daily_all():
+        days = min(max(int(request.args.get("days", "14") or 14), 1), 90)
+        return jsonify(daily_list(g.user.get("bots", []), days))
+
+    @app.get("/api/bots/<name>/daily")
+    @auth
+    def daily_one(name):
+        if not owned(name):
+            return err("no such bot", 404)
+        days = min(max(int(request.args.get("days", "14") or 14), 1), 90)
+        return jsonify(daily_list([name], days))
+
+    # ---- is there enough money on each Delta account for the bots running on it?
+    @app.get("/api/accounts/money")
+    @auth
+    def accounts_money():
+        hit = money_cache.get(g.name)
+        if hit and time.time() - hit[0] < 120:
+            return jsonify(hit[1])
+        groups: Dict[str, list] = {}
+        for n in g.user.get("bots", []):
+            try:
+                d0 = {k.lower(): v for k, v in sec().get(n).items()}
+            except Exception:
+                continue
+            if d0.get("api_key") and status_of(n) != "stopped":
+                groups.setdefault(str(d0["api_key"]), []).append((n, d0))
+        rows = []
+        for key, members in groups.items():
+            secret = str(members[0][1].get("api_secret", ""))
+            row = {"account": members[0][0], "bots": [n for n, _ in members], "need": 0.0, "balance": None,
+                   "available": None, "asset": None, "short": False, "shortfall": 0.0}
+            try:
+                av = account_view(key, secret)
+                row.update({"balance": av["balance"], "available": av["available"], "asset": av.get("asset")})
+            except Exception:
+                row["error"] = "Could not read the balance from Delta."
+            for n, d0 in members:
+                try:
+                    row["need"] = round(row["need"] + need_of(n, d0, key, secret)[1]["keep"], 2)
+                except Exception:
+                    row["partial"] = True
+            if row["balance"] is not None and row["need"] > row["balance"]:
+                row["short"], row["shortfall"] = True, round(row["need"] - row["balance"], 2)
+            rows.append(row)
+        out = {"accounts": rows}
+        money_cache[g.name] = (time.time(), out)
+        return jsonify(out)
+
     # ---- strategy planner: money on the account, what the other bots on it may still need
     @app.get("/api/bots/<name>/plan")
     @auth
@@ -990,18 +1121,7 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
             osym = str(d0.get("symbol") or "").upper()
             row = {"name": other, "symbol": osym, "running": status_of(other) != "stopped", "need": None}
             try:
-                oprice, oc = price(osym), contract(osym)
-                if not (osym and oprice and oc and float(d0.get("step") or 0) > 0):
-                    raise ValueError("not set up yet")
-                try:
-                    v = delta_view(key, secret, osym)
-                    held, entry = v["lots"], v["entry"]
-                except Exception:
-                    led = read_ledger(other)
-                    held = ledger_numbers(led)["held_lots"] if led else 0
-                    entry = 0.0
-                need = projected_need(held, entry, oprice, float(d0.get("step")), int(float(d0.get("max_position") or 0)),
-                                      float(d0.get("floor_price") or 0), float(d0.get("leverage") or 1), oc)
+                held, need = need_of(other, d0, key, secret)
                 row.update({"held": held, "max_position": int(float(d0.get("max_position") or 0)), "need": need["keep"],
                             "lowest": need["lowest"]})
                 out["others_total"] = round(out["others_total"] + need["keep"], 2)
@@ -1074,7 +1194,7 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
         if not symbol_ok(sym):
             return err("Delta has no instrument with that symbol")
         try:
-            sec().create(name, {"API_Key": key, "API_Secret": secret, "Symbol": sym})
+            sec().create_bot(name, sec().account_of(src), {"Symbol": sym})
         except Exception as e:
             return err(f"could not save the account: {type(e).__name__}", 502)
         users = load_users()
@@ -1189,3 +1309,12 @@ if __name__ == "__main__":
     sys.exit(_cli(sys.argv))
 else:
     app = create_app() if os.environ.get("MARLEY_API_NO_APP") != "1" else None
+    if app is not None:
+        def _recorder():
+            while True:
+                try:
+                    record_all()
+                except Exception:
+                    log.exception("daily record failed")
+                time.sleep(300)
+        threading.Thread(target=_recorder, daemon=True).start()

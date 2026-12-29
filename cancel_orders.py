@@ -8,7 +8,7 @@ Cancel pending (open) orders for ONE symbol. Positions are never touched.
 Keys come from the AWS secret (API_Key / API_Secret). Add --only-buys or --only-sells to limit it.
 """
 import argparse, sys
-from superbot_run import load_secret
+from superbot_run import load_bot
 from delta_adapter import DeltaClient, DeltaError, PROD, TESTNET
 
 
@@ -34,7 +34,7 @@ def main(argv=None):
     ap.add_argument("--only-buys", action="store_true")
     ap.add_argument("--only-sells", action="store_true")
     a = ap.parse_args(argv)
-    key, sec, d = load_secret(a.secret, a.region)
+    key, sec, d = load_bot(a.secret, a.region)
     a.symbol = a.symbol or d.get("symbol")
     if not a.symbol:
         print("no symbol given and the secret has no Symbol row"); return 2
