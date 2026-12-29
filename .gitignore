@@ -1,0 +1,9 @@
+venv/
+__pycache__/
+.pytest_cache/
+state-*/
+state/
+*.pem
+*.key
+users.json
+*.zip
