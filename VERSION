@@ -1,3 +1,3 @@
-Marley build 2026-12-29e (grid simulation for moves, 3/6/12 month look-back, capital calculator, days estimate)
+Marley build 2026-12-29f (Strategy tab: plan, capital, estimates, start; new bot on an existing account)
 bot: clean start rebuilds grid; strict secret rows; plain-words Delta errors; held lots sell just above the price (no cost floor)
-app: invite sign-up, keys-first account setup, instrument picker, live Delta position and orders on the Bot screen
+app: grid-replay moves, 3/6/12 month look-back, capital calculator, live Delta view, invite sign-up, instrument picker

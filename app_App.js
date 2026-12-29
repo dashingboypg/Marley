@@ -9,11 +9,12 @@ import Login from './src/login';
 import Home from './src/home';
 import Bot from './src/bot';
 import Analyze from './src/analyze';
+import Strategy from './src/strategy';
 import Alerts from './src/alerts';
 import Account from './src/account';
 
 const KEY = 'marley_session';
-const TABS = [['home', 'Home'], ['bot', 'Bot'], ['analyze', 'Analyze'], ['alerts', 'Alerts'], ['account', 'Account']];
+const TABS = [['home', 'Home'], ['bot', 'Bot'], ['strategy', 'Strategy'], ['analyze', 'Analyze'], ['alerts', 'Alerts'], ['account', 'Account']];
 
 export default function App() {
   const [boot, setBoot] = useState(true);
@@ -105,6 +106,7 @@ function Main({ session, setSession }) {
   let body;
   if (tab === 'home') body = h(Home, { bots, error, loading, onRefresh: refresh, onOpen: openBot, act, busy });
   else if (tab === 'bot') body = h(Bot, { names, selected, setSelected, row, act, busy, refreshBots: refresh });
+  else if (tab === 'strategy') body = h(Strategy, { names, bots, refreshBots: refresh, onOpenBot: openBot });
   else if (tab === 'analyze') body = h(Analyze, { symbols, names });
   else if (tab === 'alerts') body = h(Alerts, { names });
   else body = h(Account, { username: session.username, admin: session.admin, bots, onToken, onLogout: logout, onChanged: refresh, onKeysAdded });

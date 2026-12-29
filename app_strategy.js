@@ -1,0 +1,225 @@
+import React, { useState, useEffect } from 'react';
+import { View, ScrollView, Alert } from 'react-native';
+import { C, PAD } from './theme';
+import { h, Card, Row, Label, Big, T, Btn, Chip, Field, Msg, Gap, Spin } from './ui';
+import { api, memo } from './api';
+import InstrumentPicker from './picker';
+import { num, money, px, planRange, moneyLeft, onePassProfit, cyclesProfit, span } from './logic';
+
+const NEW = '__new__';
+const fix = (x) => String(Math.round(x * 1e8) / 1e8);
+
+function Stat({ label, value, color }) {
+  return h(View, { style: { flex: 1 } }, h(Label, null, label), h(T, { bold: true, color }, value));
+}
+
+export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
+  const [target, setTarget] = useState(names[0] || NEW);
+  const [from, setFrom] = useState(names[0] || '');            // new bot: reuse this account's keys
+  const [label, setLabel] = useState('');
+  const [chosen, setChosen] = useState('');                      // instrument picked here (new bot, or a bot with none yet)
+  const [ctx, setCtx] = useState(null);
+  const [ctxErr, setCtxErr] = useState('');
+  const [f, setF] = useState({ top: '', bottom: '', step: '', lots: '1', lev: '', cap: '', reserve: '', balance: '' });
+  const [rep, setRep] = useState({});                            // past-candle replays, by days
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState(null);
+
+  const isNew = target === NEW;
+  const planBot = isNew ? from : target;
+  const row = bots.find((b) => b.name === target);
+  const ownSymbol = !isNew && ctx && ctx.symbol && !chosen ? ctx.symbol : '';
+  const symbol = (chosen || (ctx && !isNew ? ctx.symbol : '') || '').toUpperCase();
+  const set = (k, v) => setF((x) => ({ ...x, [k]: v }));
+
+  // money, price and lot size for the chosen bot and instrument
+  useEffect(() => {
+    setCtx(null); setCtxErr('');
+    if (!planBot) return;
+    let live = true;
+    api.plan(planBot, isNew || chosen ? (chosen || '') : '', isNew)
+      .then((j) => { if (live) setCtx(j); })
+      .catch((e) => { if (live) setCtxErr(e.message); });
+    return () => { live = false; };
+  }, [planBot, isNew, chosen]);
+
+  useEffect(() => { setChosen(''); setF((x) => ({ ...x, top: '', bottom: '', lev: '' })); setMsg(null); }, [target, from]);
+  useEffect(() => { setF((x) => ({ ...x, top: '' })); }, [chosen]);
+
+  const price = ctx && ctx.price ? ctx.price : null;
+  const contract = (ctx && ctx.contract_value) || (symbol && memo.contract[symbol]) || null;
+  const val = (k, d) => (f[k] !== '' ? f[k] : d);
+  const top = num(val('top', price ? fix(Math.round(price * 100) / 100) : ''));
+  const bottom = num(f.bottom);
+  const step = num(f.step);
+  const lotsPer = Math.max(1, Math.round(num(f.lots, 1)));
+  const lev = num(val('lev', ctx && !isNew ? String(ctx.leverage) : ''));
+  const maxCap = num(f.cap, 0);
+  const plan = contract && top && bottom && step && lev ? planRange({ top, bottom, step, lotsPerLevel: lotsPer, contract, leverage: lev, maxCapital: maxCap }) : null;
+
+  const acct = ctx && ctx.account && !ctx.account.error ? ctx.account : null;
+  const balance = acct ? acct.balance : f.balance !== '' ? num(f.balance) : null;
+  const auto = ctx ? ctx.others_total : 0;
+  const reserve = f.reserve !== '' ? num(f.reserve, 0) : auto;
+  const left = plan && plan.fits ? moneyLeft({ balance, reserve, keep: plan.keep }) : null;
+
+  // the same plan, replayed on past prices (same step in % of price, same number of levels)
+  const levels = plan && plan.fits ? plan.levels : 0;
+  useEffect(() => {
+    setRep({});
+    if (!symbol || !levels || !top || !step) return;
+    let live = true;
+    const t = setTimeout(async () => {
+      const pct = (step / top) * 100;
+      try {
+        const a = await api.replay(symbol, pct, levels, 30);
+        if (live) setRep((r) => ({ ...r, 30: a }));
+        const y = await api.replay(symbol, pct, levels, 365);
+        if (live) setRep((r) => ({ ...r, 30: a, 365: y }));
+      } catch (e) { if (live) setRep((r) => ({ ...r, err: e.message })); }
+    }, 900);
+    return () => { live = false; clearTimeout(t); };
+  }, [symbol, levels, step, top]);
+
+  const running = !isNew && ((row && row.running) || (ctx && ctx.running));
+  const ready = plan && plan.fits && plan.levels >= 1 && (!isNew || (label.trim() && symbol && from)) && symbol && !running;
+  const bottomUsed = plan ? plan.bottomUsed : null;
+  const maxPos = plan ? plan.levels * lotsPer : 0;
+
+  function confirm() {
+    const lines = [
+      `Instrument: ${symbol}`,
+      `Buy from ${px(top)} down to ${px(bottomUsed)} (${plan.levels} levels)`,
+      `Step ${px(step)}, ${lotsPer} lot${lotsPer === 1 ? '' : 's'} per level, up to ${maxPos} lots`,
+      `Leverage ${lev}x (set the same on Delta)`,
+      `Keep at least ${money(plan.keep, 0)} on the account`,
+    ];
+    if (left !== null && left < 0) lines.push(`WARNING: the account is short by about ${money(-left, 0)}.`);
+    if (price && Math.abs(top - price) > step) lines.push(`The bot starts from the current price ${px(price)}, not from ${px(top)}.`);
+    Alert.alert(isNew ? `Create ${label.trim()} and start?` : `Save and start ${target}?`, lines.join('\n'),
+      [{ text: 'Cancel', style: 'cancel' }, { text: 'Save and start', onPress: go }]);
+  }
+
+  async function go() {
+    setBusy(true); setMsg(null);
+    let name = target;
+    try {
+      if (isNew) {
+        const r = await api.cloneAccount(from, label.trim(), symbol);
+        name = r.name;
+        await refreshBots();
+      }
+      const settings = { Step: fix(step), Counter_Step: fix(step), Order_Size: String(lotsPer), Max_Position: String(maxPos), Leverage: String(lev), Floor_Price: fix(bottomUsed) };
+      if (!isNew && !ownSymbol && symbol) settings.Symbol = symbol;
+      await api.saveSettings(name, settings);
+      await api.start(name);
+      await refreshBots();
+      Alert.alert('Started', `${name} is trading ${symbol} with this plan.`);
+      onOpenBot(name);
+    } catch (e) {
+      const fl = e.fields ? ' ' + Object.entries(e.fields).map(([k, v]) => `${k}: ${v}`).join('; ') : '';
+      setMsg({ kind: 'error', text: (isNew && name !== target ? `The bot ${name} was created, but: ` : '') + e.message + fl });
+      if (isNew && name !== target) { refreshBots(); setTarget(name); }
+    } finally { setBusy(false); }
+  }
+
+  const r30 = rep[30], r365 = rep[365];
+  const est = (r, days) => {
+    if (!r || !plan) return null;
+    const p = cyclesProfit({ cycles: r.cycles, lotsPerLevel: lotsPer, step, top, bottom: bottomUsed, contract });
+    return { cycles: r.cycles, profit: p, perDay: p / days, lots: r.max_lots * lotsPer };
+  };
+  const e30 = est(r30, 30), e365 = est(r365, 365);
+
+  return h(ScrollView, { style: { flex: 1 }, contentContainerStyle: { padding: PAD }, keyboardShouldPersistTaps: 'handled' },
+    h(Card, null,
+      h(Label, null, 'Plan a strategy for'),
+      h(Gap, { n: 8 }),
+      h(Row, { style: { flexWrap: 'wrap' } },
+        names.map((n) => h(Chip, { key: n, title: n, on: n === target, onPress: () => setTarget(n) })),
+        h(Chip, { title: '+ New bot', on: isNew, onPress: () => setTarget(NEW) })),
+      isNew ? h(View, null,
+        h(Label, { style: { marginBottom: 6 } }, 'On the Delta account of'),
+        h(Row, { style: { flexWrap: 'wrap' } }, names.map((n) => h(Chip, { key: n, title: n, on: n === from, onPress: () => setFrom(n) }))),
+        h(T, { color: C.dim, size: 12, style: { marginBottom: 10 } }, 'The keys are copied on the server and never shown. Two bots on one account must trade different instruments.'),
+        h(Field, { label: 'Name for the new bot (letters and digits)', value: label, onChangeText: setLabel }),
+        h(InstrumentPicker, { label: 'Instrument', value: chosen, onChange: setChosen, mine: bots.map((b) => b.state && b.state.symbol).filter(Boolean) }))
+        : ctx && !ownSymbol ? h(InstrumentPicker, { label: 'Instrument (this bot has none yet)', value: chosen, onChange: setChosen }) : null,
+      !isNew && ownSymbol ? h(T, { color: C.dim, style: { marginTop: 4 } }, `${target} trades ${ownSymbol}.`) : null,
+      symbol && price ? h(T, { style: { marginTop: 6 } }, `${symbol} is at ${px(price)}. One lot = ${contract || '?'} of the underlying.`) : null),
+    h(Msg, { kind: 'error' }, ctxErr),
+    !ctx && !ctxErr && planBot ? h(Spin) : null,
+
+    symbol && ctx ? h(View, null,
+      h(Card, null,
+        h(Label, null, 'Buy range'),
+        h(Gap, { n: 6 }),
+        h(Row, null,
+          h(View, { style: { flex: 1, marginRight: 8 } }, h(Field, { label: 'Top price', value: val('top', price ? fix(Math.round(price * 100) / 100) : ''), onChangeText: (v) => set('top', v), keyboard: 'decimal-pad' })),
+          h(View, { style: { flex: 1 } }, h(Field, { label: 'Bottom price', value: f.bottom, onChangeText: (v) => set('bottom', v), keyboard: 'decimal-pad' }))),
+        h(Row, null,
+          h(View, { style: { flex: 1, marginRight: 8 } }, h(Field, { label: 'Step (move size)', value: f.step, onChangeText: (v) => set('step', v), keyboard: 'decimal-pad' })),
+          h(View, { style: { flex: 1 } }, h(Field, { label: 'Lots per level', value: f.lots, onChangeText: (v) => set('lots', v), keyboard: 'numeric' }))),
+        h(Row, null,
+          h(View, { style: { flex: 1, marginRight: 8 } }, h(Field, { label: 'Leverage', value: val('lev', ctx && !isNew ? String(ctx.leverage) : ''), onChangeText: (v) => set('lev', v), keyboard: 'decimal-pad' })),
+          h(View, { style: { flex: 1 } }, h(Field, { label: 'Max capital (blank = whole range)', value: f.cap, onChangeText: (v) => set('cap', v), keyboard: 'decimal-pad' }))),
+        h(T, { color: C.dim, size: 12 }, 'The bot buys from the current price downward. Top is used for the estimates; the bottom becomes its floor price.')),
+
+      plan ? h(Card, null,
+        h(Label, null, 'Capital needed'),
+        h(Gap, { n: 6 }),
+        !plan.fits ? h(Msg, { kind: 'error' }, `Max capital ${money(maxCap, 0)} is too small for even one level` + (plan.needForOne ? ` (it needs about ${money(plan.needForOne, 0)}).` : '.')) : h(View, null,
+          plan.limited ? h(Msg, null, `Your max capital covers ${plan.levels} of ${plan.fullLevels} levels, so buying stops at ${px(plan.bottomUsed)} instead of ${px(bottom)}.`) : null,
+          h(Row, null,
+            h(Stat, { label: 'Levels', value: String(plan.levels) }),
+            h(Stat, { label: 'Lots', value: String(plan.lots) }),
+            h(Stat, { label: 'Lots worth', value: money(plan.value, 0) })),
+          h(Gap, { n: 10 }),
+          h(Row, null,
+            h(Stat, { label: 'Margin', value: money(plan.margin, 0) }),
+            h(Stat, { label: 'Paper loss at bottom', value: money(plan.paperLoss, 0), color: C.red })),
+          h(Gap, { n: 12 }),
+          h(Label, null, 'Keep at least'),
+          h(Big, { color: C.sky }, money(plan.keep, 0)),
+          h(T, { color: C.dim, size: 12, style: { marginTop: 4 } }, 'Margin plus paper loss, plus a 10% cushion.'))) : h(Card, null, h(T, { color: C.dim }, 'Fill the bottom price, step and leverage to see the capital needed.')),
+
+      plan && plan.fits ? h(Card, null,
+        h(Label, null, 'Money on the account'),
+        h(Gap, { n: 6 }),
+        ctx.account && ctx.account.error ? h(View, null, h(Msg, null, ctx.account.error), h(Field, { label: 'Money in the account (type it)', value: f.balance, onChangeText: (v) => set('balance', v), keyboard: 'decimal-pad' })) : null,
+        h(Row, null,
+          h(Stat, { label: 'On Delta now', value: balance === null ? '-' : money(balance, 2) }),
+          h(Stat, { label: 'Other bots may need', value: money(reserve, 0) })),
+        ctx.others.length ? h(View, { style: { marginTop: 6 } }, ctx.others.map((o) => h(T, { key: o.name, color: C.dim, size: 12 },
+          `${o.name} (${o.symbol || 'no instrument'}): ` + (o.need === null || o.need === undefined ? (o.note || 'unknown') : `holds ${o.held} of ${o.max_position} lots, may need ${money(o.need, 0)}`)))) : h(T, { color: C.dim, size: 12, style: { marginTop: 6 } }, 'No other bots on this account.'),
+        h(Field, { label: 'Reserve for other bots (blank = the estimate above)', value: f.reserve, onChangeText: (v) => set('reserve', v), keyboard: 'decimal-pad' }),
+        h(Row, null,
+          h(Stat, { label: 'This plan needs', value: money(plan.keep, 0) }),
+          h(Stat, { label: 'Left over', value: left === null ? '-' : money(left, 0), color: left !== null && left < 0 ? C.red : C.green })),
+        left !== null && left < 0 ? h(T, { color: C.red, size: 13, style: { marginTop: 8 } },
+          `Short by about ${money(-left, 0)}. Raise the bottom price, use a bigger step, fewer lots, or set a max capital.`) : null,
+        h(T, { color: C.dim, size: 12, style: { marginTop: 8 } }, 'What other bots may need is an estimate: margin on their lots plus the paper loss if each fills up to its Max Position (or its floor). Change the reserve if you know better.')) : null,
+
+      plan && plan.fits ? h(Card, null,
+        h(Label, null, 'Estimated profit'),
+        h(Gap, { n: 6 }),
+        h(Row, null,
+          h(Stat, { label: 'One pass (every lot bought and sold once)', value: money(onePassProfit({ lots: plan.lots, step, top, bottom: bottomUsed, contract }), 2), color: C.green })),
+        h(Gap, { n: 10 }),
+        h(Label, null, 'Same plan replayed on past prices'),
+        rep.err ? h(T, { color: C.red, size: 13 }, rep.err) : null,
+        !r30 && !rep.err ? h(T, { color: C.dim, size: 13 }, 'Counting from past candles...') : null,
+        e30 ? h(T, { style: { marginTop: 4 } }, `Last 30 days: ${e30.cycles} cycles, ${money(e30.profit, 2)} (about ${money(e30.perDay, 2)} a day), up to ${e30.lots} lots held.`) : null,
+        r30 && !r365 && !rep.err ? h(T, { color: C.dim, size: 13 }, 'Checking the last 12 months...') : null,
+        e365 ? h(T, { style: { marginTop: 4 } }, `Last 12 months: ${e365.cycles} cycles, ${money(e365.profit, 2)} (about ${money(e365.perDay, 2)} a day), up to ${e365.lots} lots held.`) : null,
+        e365 && e365.perDay > 0 ? h(T, { color: C.sky, style: { marginTop: 6 } }, `A full pass of ${money(onePassProfit({ lots: plan.lots, step, top, bottom: bottomUsed, contract }), 0)} at that pace takes ${span(Math.ceil(onePassProfit({ lots: plan.lots, step, top, bottom: bottomUsed, contract }) / e365.perDay))}.`) : null,
+        h(T, { color: C.dim, size: 12, style: { marginTop: 8 } }, 'The replay uses the same step in % of price, starting at the first price of each period, and scales the profit to today\'s price. It is a guide from history, not a promise.')) : null,
+
+      plan && plan.fits ? h(Card, null,
+        h(Label, null, isNew ? 'Create the bot and start' : 'Start trading with this plan'),
+        h(T, { color: C.dim, size: 13, style: { marginVertical: 6 } },
+          `Saves Step ${f.step || '-'}, ${lotsPer} lot${lotsPer === 1 ? '' : 's'} per level, Max position ${maxPos}, Floor ${px(bottomUsed)} and Leverage ${lev}, then starts the bot.`),
+        running ? h(Msg, null, `${target} is running. Stop it first, then apply a new plan.`) : null,
+        h(Msg, { kind: msg && msg.kind }, msg && msg.text),
+        h(Btn, { title: busy ? 'Working...' : isNew ? 'Create and start' : 'Save and start', kind: 'good', onPress: confirm, disabled: !ready || busy })) : null) : null);
+}

@@ -110,7 +110,7 @@ export function gridCapital({ anchor, step, lots, contract, lotsPerLevel = 1 }) 
 
 // capital calculator: buy one lot at the top price and at every step down to the bottom price
 export function calcCapital({ top, bottom, step, lotsPerLevel, contract, leverage, cushion = 0.1 }) {
-  if (!(top > bottom) || !(bottom > 0) || !(step > 0) || !(contract > 0)) return null;
+  if (!(top >= bottom) || !(bottom > 0) || !(step > 0) || !(contract > 0)) return null;
   const levels = Math.floor((top - bottom) / step + 1e-9) + 1;
   const lots = levels * lotsPerLevel;
   const value = contract * lotsPerLevel * (levels * top - step * levels * (levels - 1) / 2);
@@ -149,3 +149,31 @@ export const bucketLabel = (t, per) => {
   if (per === 'day') return `${p(d.getUTCDate())}/${p(d.getUTCMonth() + 1)}`;
   return `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
 };
+
+// the plan for a buy range: the whole range, or fewer levels if a max capital is set (blank = whole range).
+// Buying goes down from the top, so the money decides where the bottom ends up.
+export function planRange({ top, bottom, step, lotsPerLevel, contract, leverage, maxCapital, cushion = 0.1 }) {
+  const full = calcCapital({ top, bottom, step, lotsPerLevel, contract, leverage, cushion });
+  if (!full) return null;
+  const at = (n) => calcCapital({ top, bottom: top - (n - 1) * step, step, lotsPerLevel, contract, leverage, cushion });
+  if (!(maxCapital > 0) || full.keep === null || full.keep <= maxCapital) {
+    return { ...full, bottomUsed: full.lowest, fullLevels: full.levels, limited: false, fits: true };
+  }
+  let lo = 0, hi = full.levels;                        // largest n with keep(n) <= maxCapital; keep grows with n
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const c = at(mid);
+    if (c && c.keep <= maxCapital) lo = mid; else hi = mid - 1;
+  }
+  if (lo === 0) return { levels: 0, lots: 0, value: 0, paperLoss: 0, margin: 0, keep: 0, lowest: top, bottomUsed: top, fullLevels: full.levels, limited: true, fits: false, needForOne: at(1)?.keep ?? null };
+  return { ...at(lo), bottomUsed: top - (lo - 1) * step, fullLevels: full.levels, limited: true, fits: true };
+}
+
+// money left after the other bots' possible needs and this plan
+export const moneyLeft = ({ balance, reserve, keep }) => (balance === null || balance === undefined ? null : balance - (reserve || 0) - keep);
+
+// profit if every lot in the range is bought once and sold once, after fees (fees taken at the middle price of the range)
+export const onePassProfit = ({ lots, step, top, bottom, contract }) => lots * cycleNet(step, (top + bottom) / 2, contract);
+
+// profit from `cycles` finished grid cycles at `lotsPerLevel` lots per level
+export const cyclesProfit = ({ cycles, lotsPerLevel, step, top, bottom, contract }) => cycles * lotsPerLevel * cycleNet(step, (top + bottom) / 2, contract);

@@ -55,6 +55,11 @@ export const api = {
   saveSettings: (name, settings) => call('PUT', `/api/bots/${enc(name)}/settings`, { settings }),
   moves: (symbol, size, days, per) =>
     call('GET', `/api/moves?symbol=${enc(symbol)}&size=${enc(size)}&days=${enc(days)}&per=${enc(per)}`, undefined, 240000),
+  plan: (name, symbol, isNew) =>
+    call('GET', `/api/bots/${enc(name)}/plan${symbol ? `?symbol=${enc(symbol)}${isNew ? '&new=1' : ''}` : ''}`),
+  replay: (symbol, stepPct, levels, days) =>
+    call('GET', `/api/plan/replay?symbol=${enc(symbol)}&step_pct=${enc(stepPct)}&levels=${enc(levels)}&days=${enc(days)}`, undefined, 240000),
+  cloneAccount: (from, label, symbol) => call('POST', '/api/accounts/clone', { from, label, symbol }),
   password: (oldPw, newPw) => call('POST', '/api/password', { old: oldPw, new: newPw }),
   addAccount: (b) => call('POST', '/api/accounts', b),
   removeAccount: (name) => call('DELETE', `/api/accounts/${enc(name)}`, { confirm: name }),

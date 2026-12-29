@@ -46,7 +46,8 @@ def setup(tmp_bots=("BhavuSox",), verify=None, active=lambda n: False, restartin
     app = m.create_app(secrets_client=sec, bot_runner=lambda c, n, e=None: (calls.append((c, n, e)) or (0, "ok")),
                        active=active, price=lambda s: 35.6, sign_key="test-key",
                        verify=verify or (lambda k, s: (True, "")), symbol_ok=lambda s: s != "NOPE", contract=lambda s: 0.1,
-                       restarting=restarting, delta_view=view or (lambda k, sec_, sym: dict(FAKE_VIEW)))
+                       restarting=restarting, delta_view=view or (lambda k, sec_, sym: dict(FAKE_VIEW)),
+                       account_view=lambda k, s_: {"asset": "USD", "balance": 500.0, "available": 420.0})
     return app.test_client(), sec, calls
 
 
@@ -550,3 +551,81 @@ def test_notices_only_while_running_and_in_plain_words():
     assert "could not be matched with the bot's record" in a[0] and a[1] == "Delta refused a buy"
     assert "1 order on Delta" in a[0]
     assert "orders on Delta" in m.plain_alert("unverified orders: 3")
+
+
+# ------------------------------------------------------------------ strategy planner
+def test_projected_need_matches_a_hand_calculation():
+    # nothing held, price 10, step 1, max 3 lots, contract 1, 1x: buys at 9, 8, 7 -> value 24, loss (2+1+0)=3, keep (24+3)*1.1
+    r = m.projected_need(0, 0, 10, 1, 3, 0, 1, 1)
+    assert r["lots"] == 3 and r["lowest"] == 7 and r["margin"] == 24 and r["loss"] == 3 and r["keep"] == 29.7
+    # a floor stops the buying: floor 8.5 -> only 9
+    r = m.projected_need(0, 0, 10, 1, 3, 8.5, 1, 1)
+    assert r["lots"] == 1 and r["lowest"] == 9
+    # held lots count at their cost: 2 held at 10, max 3 -> 1 more at 9; value 29, loss 2*(10-9)=2
+    r = m.projected_need(2, 10, 10, 1, 3, 0, 1, 1)
+    assert r["lots"] == 3 and r["margin"] == 29 and r["loss"] == 2
+    # never below zero
+    assert m.projected_need(0, 0, 2.5, 1, 100, 0, 1, 1)["lots"] == 2
+
+
+def test_replay_levels_cap_and_first_buy_at_the_start():
+    # starts 10, step 1: first buy at 10 itself; falls to 8 = lots at 10, 9, 8; back to 11: all sold
+    cs = [(0, 10, 10, 8, 8), (60, 8, 11, 8, 11)]
+    r = m.simulate_grid(cs, 1, 86400, anchor=11, max_levels=None)
+    assert r["max_lots"] == 3 and r["cycles"] == 3 and r["held_end"] == 0
+    r = m.simulate_grid(cs, 1, 86400, anchor=11, max_levels=2)          # range ends after two levels
+    assert r["max_lots"] == 2 and r["cycles"] == 2
+
+
+def test_plan_replay_endpoint_scales_the_step():
+    seen = {}
+    def fetcher(sym, res, a, b):
+        seen["res"] = res
+        return [(0, 100, 100, 90, 90), (60, 90, 110, 90, 110)]
+    app = m.create_app(secrets_client=FakeSecrets(), candle_fetcher=fetcher, sign_key="test-key")
+    c = app.test_client(); _, h = login(c)
+    j = c.get("/api/plan/replay?symbol=ETHUSD&step_pct=5&levels=10&days=30", headers=h).get_json()
+    assert j["step_used"] == 5 and j["max_lots"] == 3 and j["cycles"] == 3 and j["res"] == "1m"      # buys at 100, 95, 90
+    j = c.get("/api/plan/replay?symbol=ETHUSD&step_pct=5&levels=2&days=300", headers=h).get_json()
+    assert j["max_lots"] == 2 and j["res"] == "15m"
+    assert c.get("/api/plan/replay?symbol=ETHUSD&step_pct=0&levels=2&days=30", headers=h).status_code == 400
+    assert c.get("/api/plan/replay?symbol=ETHUSD&step_pct=1&levels=0&days=30", headers=h).status_code == 400
+    assert c.get("/api/plan/replay?symbol=ETHUSD&step_pct=1&levels=2&days=999", headers=h).status_code == 400
+
+
+def test_plan_context_shows_balance_and_other_bots_on_the_same_keys():
+    _fresh_base()
+    c, sec, _ = setup()
+    sec.d["BhavuSNXX"] = {"API_Key": "KEY123", "API_Secret": "SEC456", "Symbol": "SNXXBUSD", "Step": "0.3",
+                          "Max_Position": "10", "Leverage": "2"}
+    users = m.load_users(); users["bhavu"]["bots"].append("BhavuSNXX"); m.save_users(users)
+    _, h = login(c)
+    j = c.get("/api/bots/BhavuSox/plan", headers=h).get_json()
+    assert j["account"] == {"asset": "USD", "balance": 500.0, "available": 420.0}
+    assert [o["name"] for o in j["others"]] == ["BhavuSNXX"] and j["others"][0]["need"] > 0
+    assert j["others_total"] == j["others"][0]["need"]
+    assert "KEY123" not in json.dumps(j) and "SEC456" not in json.dumps(j)
+    # planning ETHUSD as a NEW bot on BhavuSox's account: BhavuSox itself counts as another bot, and the price is ETHUSD's
+    j = c.get("/api/bots/BhavuSox/plan?symbol=ethusd&new=1", headers=h).get_json()
+    assert j["symbol"] == "ETHUSD" and sorted(o["name"] for o in j["others"]) == ["BhavuSNXX", "BhavuSox"]
+    j = c.get("/api/bots/SKSNXX/plan", headers=h)
+    assert j.status_code == 404                                   # not this login's bot
+
+
+def test_new_bot_on_an_existing_account():
+    _fresh_base()
+    c, sec, _ = setup()
+    _, h = login(c)
+    r = c.post("/api/accounts/clone", headers=h, json={"from": "BhavuSox", "label": "Eth", "symbol": "ethusd"})
+    assert r.status_code == 201 and r.get_json()["name"] == "bhavu-Eth"
+    assert sec.d["bhavu-Eth"] == {"API_Key": "KEY123", "API_Secret": "SEC456", "Symbol": "ETHUSD"}
+    assert "bhavu-Eth" in c.get("/api/me", headers=h).get_json()["bots"]
+    # the same instrument on the same keys is refused
+    r = c.post("/api/accounts/clone", headers=h, json={"from": "BhavuSox", "label": "Two", "symbol": "ETHUSD"})
+    assert r.status_code == 400 and "bhavu-Eth already trades ETHUSD" in r.get_json()["error"]
+    r = c.post("/api/accounts/clone", headers=h, json={"from": "BhavuSox", "label": "Three", "symbol": "SOXLBUSD"})
+    assert r.status_code == 400
+    assert c.post("/api/accounts/clone", headers=h, json={"from": "BhavuSox", "label": "Eth", "symbol": "BTCUSD"}).status_code == 400   # name taken
+    assert c.post("/api/accounts/clone", headers=h, json={"from": "SKSNXX", "label": "X", "symbol": "BTCUSD"}).status_code == 404       # not yours
+    assert c.post("/api/accounts/clone", headers=h, json={"from": "BhavuSox", "label": "Bad", "symbol": "NOPE"}).status_code == 400
+    assert c.post("/api/accounts/clone", headers=h, json={"from": "BhavuSox", "label": "a b", "symbol": "BTCUSD"}).status_code == 400

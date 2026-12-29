@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { num, money, signed, px, cycleNet, freeLots, ladderTable, buyLevels, risk, gridCapital, calcCapital, daysAtPace, span, dueNow, ago, bucketLabel, marginFor } from './app_logic.js';
+import { num, money, signed, px, cycleNet, freeLots, ladderTable, buyLevels, risk, gridCapital, calcCapital, planRange, moneyLeft, onePassProfit, cyclesProfit, daysAtPace, span, dueNow, ago, bucketLabel, marginFor } from './app_logic.js';
 
 assert.equal(num('1,234.5'), 1234.5); assert.equal(num('abc', 7), 7); assert.equal(num(null), null);
 assert.equal(money(-3.456), '-$3.46'); assert.equal(signed(2), '+$2.00'); assert.equal(signed(-0.1), '-$0.10');
@@ -58,6 +58,22 @@ assert.equal(cc.lowest, 28.5);
 assert.equal(calcCapital({ top: 20, bottom: 30, step: 1, lotsPerLevel: 1, contract: 1, leverage: 1 }), null);
 assert.equal(calcCapital({ top: 10, bottom: 5, step: 1, lotsPerLevel: 3, contract: 1, leverage: 0 }).keep, null);
 assert.equal(calcCapital({ top: 10, bottom: 8.4, step: 1, lotsPerLevel: 1, contract: 1, leverage: 1 }).levels, 2);   // 10, 9 (8 is below 8.4... 8.4 > 8)
+
+// plan range: whole range when no cap, a smaller range when the money runs out first
+const pr = planRange({ top: 100, bottom: 28.5, step: 0.5, lotsPerLevel: 1, contract: 0.1, leverage: 4.5, maxCapital: 0 });
+assert.equal(pr.levels, 144); assert.equal(pr.limited, false); assert.equal(pr.bottomUsed, 28.5);
+const pr2 = planRange({ top: 100, bottom: 28.5, step: 0.5, lotsPerLevel: 1, contract: 0.1, leverage: 4.5, maxCapital: 300 });
+assert.equal(pr2.limited, true); assert.ok(pr2.keep <= 300 && pr2.levels < 144 && pr2.levels > 0);
+const more = calcCapital({ top: 100, bottom: 100 - pr2.levels * 0.5, step: 0.5, lotsPerLevel: 1, contract: 0.1, leverage: 4.5 });   // one more level
+assert.ok(more.keep > 300);                                   // and one level more would not have fitted
+assert.equal(pr2.bottomUsed, 100 - (pr2.levels - 1) * 0.5);
+assert.equal(planRange({ top: 100, bottom: 28.5, step: 0.5, lotsPerLevel: 1, contract: 0.1, leverage: 4.5, maxCapital: 1 }).fits, false);
+assert.equal(planRange({ top: 100, bottom: 28.5, step: 0.5, lotsPerLevel: 1, contract: 0.1, leverage: 4.5, maxCapital: 5000 }).limited, false);
+assert.equal(calcCapital({ top: 10, bottom: 10, step: 1, lotsPerLevel: 2, contract: 1, leverage: 1 }).levels, 1);
+assert.equal(moneyLeft({ balance: 500, reserve: 100, keep: 300 }), 100); assert.equal(moneyLeft({ balance: null, reserve: 0, keep: 5 }), null);
+// one pass: 144 lots x (0.5 x 0.1 - fees at the middle price 64.25: 2 x 64.25 x 0.1 x 0.000236)
+assert.ok(Math.abs(onePassProfit({ lots: 144, step: 0.5, top: 100, bottom: 28.5, contract: 0.1 }) - 144 * (0.05 - 2 * 64.25 * 0.1 * 0.000236)) < 1e-9);
+assert.ok(Math.abs(cyclesProfit({ cycles: 10, lotsPerLevel: 2, step: 0.5, top: 100, bottom: 28.5, contract: 0.1 }) - 20 * (0.05 - 2 * 64.25 * 0.1 * 0.000236)) < 1e-9);
 
 assert.equal(daysAtPace(3600, 600, 30), 180); assert.equal(daysAtPace(3600, 600, 30, 2), 90); assert.equal(daysAtPace(10, 0, 30), null);
 assert.equal(span(1), 'about a day'); assert.equal(span(45), 'about 45 days'); assert.equal(span(180), 'about 6 months'); assert.equal(span(900), 'about 2.5 years');

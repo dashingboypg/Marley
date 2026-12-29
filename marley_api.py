@@ -369,7 +369,7 @@ def day_base(name: str, net: float, cycles: int, today: Optional[str] = None) ->
 
 
 # ------------------------------------------------------------------ move counting (public candles)
-def simulate_grid(candles, size: float, bucket: int) -> dict:
+def simulate_grid(candles, size: float, bucket: int, anchor: Optional[float] = None, max_levels: Optional[int] = None) -> dict:
     """Replay a long-only grid on the candles, along open-low-high-close paths.
 
     The grid starts at the first price (the anchor). It buys one lot at every level below the anchor
@@ -379,7 +379,7 @@ def simulate_grid(candles, size: float, bucket: int) -> dict:
     Returns the number of buys and sells per time bucket, the finished cycles, the most lots held at once
     and the lots still held at the end."""
     eps = 1e-9
-    anchor = candles[0][1]
+    anchor = candles[0][1] if anchor is None else anchor
     m = peak = cycles = 0
     out, cur, n = [], None, 0
     for t, o, h, l, c in candles:
@@ -392,6 +392,8 @@ def simulate_grid(candles, size: float, bucket: int) -> dict:
         for p in ([o, l, h, c] if c >= o else [o, h, l, c]):
             d = (anchor - p) / size
             down = int(math.floor(d + eps))
+            if max_levels is not None:
+                down = min(down, max_levels)               # the planned range ends here: nothing is bought below it
             if down > m:                                   # price fell through new levels: buy those lots
                 n += down - m
                 m = down
@@ -423,13 +425,54 @@ def candle_resolution(days: float) -> str:
     return "1m" if days <= 30 else "5m" if days <= 92 else "15m"
 
 
+def real_account_view(api_key: str, api_secret: str) -> dict:
+    """Money on the Delta account (read only): the asset with the largest balance, with free margin."""
+    from delta_adapter import DeltaClient
+    rows = DeltaClient(api_key, api_secret, PROD).request("GET", "/v2/wallet/balances").get("result") or []
+    best = None
+    for r in rows:
+        try:
+            bal = float(r.get("balance") or 0)
+        except (TypeError, ValueError):
+            continue
+        if best is None or bal > best[0]:
+            best = (bal, r)
+    if best is None:
+        return {"asset": "", "balance": 0.0, "available": 0.0}
+    bal, r = best
+    try:
+        avail = float(r.get("available_balance"))
+    except (TypeError, ValueError):
+        avail = bal
+    return {"asset": str(r.get("asset_symbol") or r.get("symbol") or ""), "balance": round(bal, 4), "available": round(avail, 4)}
+
+
+def projected_need(held: int, entry: float, price: float, step: float, max_position: int, floor: float,
+                   leverage: float, contract: float, cushion: float = 0.1) -> dict:
+    """What a bot may still need if the price falls until it holds Max Position lots (or hits its floor):
+    margin on every lot plus the paper loss of all of them at the lowest buy, plus a cushion."""
+    held = max(0, int(held))
+    entry = entry if entry and entry > 0 else price
+    levels = []
+    p = price - step
+    while step > 0 and len(levels) < max(0, max_position - held) and p > 0 and p >= (floor or 0):
+        levels.append(p)
+        p -= step
+    low = levels[-1] if levels else price
+    value = contract * (held * entry + sum(levels))
+    loss = contract * (held * max(0.0, entry - low) + sum(x - low for x in levels))
+    margin = value / leverage if leverage > 0 else value
+    return {"margin": round(margin, 2), "loss": round(loss, 2), "keep": round((margin + loss) * (1 + cushion), 2),
+            "lots": held + len(levels), "lowest": round(low, 6)}
+
+
 # ------------------------------------------------------------------ the app
 def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Callable = service_active,
                price: Callable = public_price, candle_fetcher: Optional[Callable] = None,
                sign_key: Optional[str] = None, verify: Callable = verify_keys,
                symbol_ok: Callable = product_exists, contract: Callable = public_contract,
                instruments: Callable = public_instruments, restarting: Callable = service_restarting,
-               delta_view: Callable = real_delta_view) -> Flask:
+               delta_view: Callable = real_delta_view, account_view: Callable = real_account_view) -> Flask:
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 32 * 1024
     ser = URLSafeTimedSerializer(sign_key or _signing_key(), salt="marley-login")
@@ -813,7 +856,7 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
             except Exception:
                 continue
             if str(d0.get("api_key", "")) == key:
-                return err("that API key is already added under another name")
+                return err("that API key is already added. To trade another instrument on it, use New bot on this account in the Strategy tab.")
         if not symbol_ok(sym):
             return err("Delta has no instrument with that symbol")
         ok, why = verify(key, secret)
@@ -856,6 +899,8 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
                 except Exception:
                     continue
                 if str(d0.get("api_key", "")) == key:
+                    if other in g.user.get("bots", []):
+                        return err("you already added that API key. To trade another instrument on it, use New bot on this account in the Strategy tab.")
                     return err("that API key is already added to this server")
         ok, why = verify(key, secret)
         if not ok:
@@ -904,6 +949,140 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
         setup_cache.pop(name, None)
         log.warning("user %s: removed account %s", g.name, name)
         return jsonify({"ok": True})
+
+    # ---- strategy planner: money on the account, what the other bots on it may still need
+    @app.get("/api/bots/<name>/plan")
+    @auth
+    def plan_context(name):
+        if not owned(name):
+            return err("no such bot", 404)
+        try:
+            low = {k.lower(): v for k, v in sec().get(name).items()}
+        except Exception as e:
+            return err(f"cannot read settings: {type(e).__name__}", 502)
+        sym = str(low.get("symbol") or "").upper()
+        asked = request.args.get("symbol", "").upper()        # planning another instrument on this account
+        if asked and SYM_RE.match(asked):
+            sym = asked
+        new_bot = request.args.get("new") == "1"              # then this bot itself is one of the "others" on the account
+        key, secret = str(low.get("api_key") or ""), str(low.get("api_secret") or "")
+        try:
+            lev = float(low.get("leverage") or 1)
+        except (TypeError, ValueError):
+            lev = 1.0
+        out = {"name": name, "symbol": sym, "price": price(sym) if sym else None,
+               "contract_value": contract(sym) if sym else None, "leverage": lev,
+               "running": status_of(name) != "stopped", "account": None, "others": [], "others_total": 0.0}
+        if key and secret:
+            try:
+                out["account"] = account_view(key, secret)
+            except Exception as e:
+                out["account"] = {"error": "Could not read the account balance from Delta (" + str(getattr(e, "code", e))[:60] + ")."}
+        for other in g.user.get("bots", []):               # the user's other bots on the very same Delta account
+            if other == name and not new_bot:
+                continue
+            try:
+                d0 = {k.lower(): v for k, v in sec().get(other).items()}
+            except Exception:
+                continue
+            if str(d0.get("api_key", "")) != key or not key:
+                continue
+            osym = str(d0.get("symbol") or "").upper()
+            row = {"name": other, "symbol": osym, "running": status_of(other) != "stopped", "need": None}
+            try:
+                oprice, oc = price(osym), contract(osym)
+                if not (osym and oprice and oc and float(d0.get("step") or 0) > 0):
+                    raise ValueError("not set up yet")
+                try:
+                    v = delta_view(key, secret, osym)
+                    held, entry = v["lots"], v["entry"]
+                except Exception:
+                    led = read_ledger(other)
+                    held = ledger_numbers(led)["held_lots"] if led else 0
+                    entry = 0.0
+                need = projected_need(held, entry, oprice, float(d0.get("step")), int(float(d0.get("max_position") or 0)),
+                                      float(d0.get("floor_price") or 0), float(d0.get("leverage") or 1), oc)
+                row.update({"held": held, "max_position": int(float(d0.get("max_position") or 0)), "need": need["keep"],
+                            "lowest": need["lowest"]})
+                out["others_total"] = round(out["others_total"] + need["keep"], 2)
+            except Exception:
+                row["note"] = "not set up yet, or Delta could not be read"
+            out["others"].append(row)
+        return jsonify(out)
+
+    @app.get("/api/plan/replay")
+    @auth
+    def plan_replay():
+        sym = request.args.get("symbol", "").upper()
+        if not SYM_RE.match(sym):
+            return err("bad symbol")
+        try:
+            step_pct = float(request.args.get("step_pct", "0"))
+            levels = int(float(request.args.get("levels", "0")))
+            days = float(request.args.get("days", "30"))
+        except ValueError:
+            return err("step_pct, levels and days must be numbers")
+        if not (0.001 <= step_pct <= 50) or not (1 <= levels <= 5000) or not (0 < days <= 366):
+            return err("step_pct must be 0.001 to 50, levels 1 to 5000, days up to 366")
+        res = candle_resolution(days)
+        end = int(time.time())
+        try:
+            if candle_fetcher:
+                cs = candle_fetcher(sym, res, end - int(days * 86400), end)
+            else:
+                from candles import fetch_candles
+                cs = fetch_candles(sym, res, end - int(days * 86400), end, cache_dir=os.path.join(API_DIR, "candles"))
+        except Exception as e:
+            return err(f"could not get candles: {type(e).__name__}", 502)
+        if not cs:
+            return err("no candles for that symbol", 404)
+        first = cs[0][1]
+        size = first * step_pct / 100                       # the same step in % of price, so old prices compare fairly
+        sim = simulate_grid(cs, size, 86400, anchor=first + size, max_levels=levels)
+        return jsonify({"symbol": sym, "days": days, "res": res, "cycles": sim["cycles"], "max_lots": sim["max_lots"],
+                        "held_end": sim["held_end"], "first": first, "step_used": round(size, 8)})
+
+    # ---- a new bot on an account the user already has (same keys, another instrument)
+    @app.post("/api/accounts/clone")
+    @auth
+    def clone_account():
+        b = request.get_json(silent=True) or {}
+        src, label, sym = str(b.get("from", "")), str(b.get("label", "")).strip(), str(b.get("symbol", "")).strip().upper()
+        if not owned(src):
+            return err("choose one of your accounts to reuse", 404)
+        if not LABEL_RE.match(label):
+            return err("give the new bot a short name: letters and digits only")
+        if not SYM_RE.match(sym):
+            return err("choose an instrument")
+        if len(g.user.get("bots", [])) >= MAX_BOTS:
+            return err(f"at most {MAX_BOTS} accounts per login")
+        name = f"{g.name}-{label}"
+        if name in g.user.get("bots", []):
+            return err("you already have an account with that name")
+        try:
+            d = {k.lower(): v for k, v in sec().get(src).items()}
+        except Exception as e:
+            return err(f"cannot read the account: {type(e).__name__}", 502)
+        key, secret = str(d.get("api_key", "")), str(d.get("api_secret", ""))
+        for mine in g.user.get("bots", []):                  # two bots on one account may not trade the same instrument
+            try:
+                d0 = {k.lower(): v for k, v in sec().get(mine).items()}
+            except Exception:
+                continue
+            if str(d0.get("api_key", "")) == key and str(d0.get("symbol", "")).upper() == sym:
+                return err(f"{mine} already trades {sym} on this account. Two bots must not trade the same instrument on one account.")
+        if not symbol_ok(sym):
+            return err("Delta has no instrument with that symbol")
+        try:
+            sec().create(name, {"API_Key": key, "API_Secret": secret, "Symbol": sym})
+        except Exception as e:
+            return err(f"could not save the account: {type(e).__name__}", 502)
+        users = load_users()
+        users[g.name].setdefault("bots", []).append(name)
+        save_users(users)
+        setup_cache.pop(name, None)
+        log.warning("user %s: new bot %s on the keys of %s for %s", g.name, name, src, sym)
+        return jsonify({"ok": True, "name": name, "setup_needed": missing_setup(name)}), 201
 
     # ---- public-candle analysis
     @app.get("/api/moves")

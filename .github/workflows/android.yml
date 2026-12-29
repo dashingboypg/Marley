@@ -30,7 +30,7 @@ jobs:
         run: |
           mkdir -p build/src build/assets
           cp app_App.js build/App.js
-          for f in theme ui api picker logic login home bot analyze alerts account; do cp app_$f.js build/src/$f.js; done
+          for f in theme ui api picker logic login home bot strategy analyze alerts account; do cp app_$f.js build/src/$f.js; done
           cp app.json build/app.json
           cp app_icon.png build/assets/icon.png
           cp app_adaptive-icon.png build/assets/adaptive-icon.png
