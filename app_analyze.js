@@ -4,10 +4,11 @@ import { C, PAD } from './theme';
 import { h, Card, Row, Label, Big, T, Btn, Chip, Field, Msg, Gap, Spin } from './ui';
 import { api, memo } from './api';
 import InstrumentPicker, { loadInstruments } from './picker';
-import { num, money, px, movesEarning, bucketLabel, cycleNet, maxExposure } from './logic';
+import { num, money, px, bucketLabel, cycleNet, gridCapital } from './logic';
 
-const DAYS = ['1', '7', '14', '30'];
-const PERS = [['1m', '1 min'], ['15m', '15 min'], ['hour', 'Hour'], ['day', 'Day']];
+const DAYS = [['1', '1'], ['7', '7'], ['14', '14'], ['30', '30'], ['90', '3 months'], ['180', '6 months'], ['365', '12 months']];
+const PERS = [['5m', '5 min'], ['15m', '15 min'], ['hour', 'Hour'], ['day', 'Day']];
+const RES_NAME = { '1m': '1 min', '5m': '5 min', '15m': '15 min' };
 
 export default function Analyze({ symbols, names }) {
   const [mine, setMine] = useState(symbols || []);
@@ -47,10 +48,11 @@ export default function Analyze({ symbols, names }) {
   const sym = symbol.trim().toUpperCase();
   const known = memo.contract[sym] || null;
   const contract = known || num(lotSize) || null;
-  const e = rep && contract ? movesEarning(rep, num(size), contract) : null;
   const lots = Math.max(1, Math.round(num(orderSize, 1)));
+  const e = rep && contract ? { cycles: rep.cycles } : null;
   const net = e ? e.cycles * lots * cycleNet(num(size), rep.last, contract) : null;
-  const ex = rep && contract ? maxExposure({ peak: rep.drop_from, trough: rep.drop_to, step: num(size), contract, lotsPerLevel: lots }) : null;
+  const maxLots = rep ? rep.max_lots * lots : 0;
+  const maxCap = rep && contract ? gridCapital({ anchor: rep.anchor, step: num(size), lots: rep.max_lots, contract, lotsPerLevel: lots }) : 0;
   const rows = rep ? rep.buckets.slice(-40) : [];
   const maxN = rows.reduce((m, r) => Math.max(m, r[1]), 1);
 
@@ -62,7 +64,7 @@ export default function Analyze({ symbols, names }) {
       h(Field, { label: 'Move size (price units)', value: size, onChangeText: setSize, keyboard: 'decimal-pad' }),
       h(Field, { label: 'Lots per level (order size)', value: orderSize, onChangeText: setOrderSize, keyboard: 'numeric' }),
       h(Label, { style: { marginBottom: 6 } }, 'Days back'),
-      h(Row, null, DAYS.map((d) => h(Chip, { key: d, title: d, on: d === days, onPress: () => setDays(d) }))),
+      h(Row, { style: { flexWrap: 'wrap' } }, DAYS.map(([d, t]) => h(Chip, { key: d, title: t, on: d === days, onPress: () => setDays(d) }))),
       h(Label, { style: { marginBottom: 6 } }, 'Count per'),
       h(Row, { style: { flexWrap: 'wrap' } }, PERS.map(([k, t]) => h(Chip, { key: k, title: t, on: k === per, onPress: () => setPer(k) }))),
       known ? null : h(Field, { label: 'One lot = how much of the underlying? (SOXLBUSD: 0.1)', value: lotSize, onChangeText: setLotSize, keyboard: 'decimal-pad' }),
@@ -85,8 +87,10 @@ export default function Analyze({ symbols, names }) {
           h(View, { style: { flex: 1 } }, h(Label, null, 'Est. profit'), h(Big, { color: C.green, style: { fontSize: 24 } }, money(net, 2)))),
         h(Gap, { n: 12 }),
         h(Row, null,
-          h(View, { style: { flex: 1 } }, h(Label, null, 'Max lots'), h(T, { bold: true, size: 18 }, String(ex.lots))),
-          h(View, { style: { flex: 1 } }, h(Label, null, 'Max capital'), h(T, { bold: true, size: 18 }, money(ex.capital, 0))))) :
+          h(View, { style: { flex: 1 } }, h(Label, null, 'Max lots'), h(T, { bold: true, size: 18 }, String(maxLots))),
+          h(View, { style: { flex: 1 } }, h(Label, null, 'Max capital'), h(T, { bold: true, size: 18 }, money(maxCap, 0))),
+          h(View, { style: { flex: 1 } }, h(Label, null, 'Held at end'), h(T, { bold: true, size: 18 }, String(rep.held_end * lots)))),
+        rep.res && rep.res !== '1m' ? h(T, { color: C.dim, size: 12, style: { marginTop: 10 } }, `Counted with ${RES_NAME[rep.res]} candles.`) : null) :
         h(Card, null, h(Field, { label: 'One lot = how much of the underlying?', value: lotSize, onChangeText: setLotSize, keyboard: 'decimal-pad' })),
       h(Card, null,
         h(Label, null, `Moves per ${PERS.find((p) => p[0] === per)[1].toLowerCase()}`),

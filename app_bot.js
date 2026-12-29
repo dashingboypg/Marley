@@ -4,7 +4,7 @@ import { C, PAD } from './theme';
 import { h, Card, Row, Label, Big, T, Btn, Chip, Field, Msg, Gap, Dot, Progress, Spin } from './ui';
 import { api, memo } from './api';
 import InstrumentPicker from './picker';
-import { num, money, signed, px, cycleNet, freeLots, ladderTable, buyLevels, risk, dueNow } from './logic';
+import { num, money, signed, px, cycleNet, freeLots, ladderTable, buyLevels, risk, dueNow, calcCapital, daysAtPace, span } from './logic';
 
 const FIELDS = [
   ['Step', 'Buy step (price gap between lots)', 'Each lot is bought this far below the last one.'],
@@ -32,6 +32,8 @@ export default function Bot({ names, selected, setSelected, row, act, busy, refr
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState(null);
   const dirty = useRef(false);
+  const [pace, setPace] = useState(null);                  // grid cycles per day from past candles
+  const [cap, setCap] = useState({ top: '', bottom: '', step: '', lots: '', fresh: true });
 
   const load = useCallback(async () => {
     if (!name) return;
@@ -46,6 +48,23 @@ export default function Bot({ names, selected, setSelected, row, act, busy, refr
 
   useEffect(() => { setInfo(null); setSaveMsg(null); dirty.current = false; load(); }, [name]);
   useEffect(() => { const t = setInterval(load, 20000); return () => clearInterval(t); }, [load]);
+
+  // how fast has this grid finished cycles lately? one look over 30 days and one over 12 months, from public candles
+  const paceKey = info ? `${info.symbol}|${info.settings.Step}` : '';
+  useEffect(() => {
+    setPace(null);
+    if (!info || !info.symbol || !num(info.settings.Step)) return;
+    let live = true;
+    (async () => {
+      try {
+        const a = await api.moves(info.symbol, num(info.settings.Step), 30, 'day');
+        if (live) setPace({ d30: a.cycles / 30 });
+        const y = await api.moves(info.symbol, num(info.settings.Step), 365, 'day');
+        if (live) setPace({ d30: a.cycles / 30, d365: y.cycles / 365 });
+      } catch (e) {}
+    })();
+    return () => { live = false; };
+  }, [paceKey]);
 
   if (!name) return h(View, { style: { padding: PAD } }, h(T, { color: C.dim }, 'No accounts yet. Add one in the Account tab.'));
 
@@ -85,6 +104,12 @@ export default function Bot({ names, selected, setSelected, row, act, busy, refr
   const ready = info && price && contract;
   const cyc = ready && cstep ? cycleNet(cstep, price, contract) : 0;
   const fl = ready && st ? freeLots({ target, netProfit: st.net, price, contract, cycleProfit: cyc }) : null;
+  const orderSz = Math.max(1, num(s.Order_Size, 1));
+  const capVal = (k, dflt) => (cap[k] !== '' ? cap[k] : dflt);
+  const calc = ready ? calcCapital({
+    top: num(capVal('top', price ? String(Math.round(price * 100) / 100) : '')), bottom: num(capVal('bottom', '')),
+    step: num(capVal('step', s.Step)), lotsPerLevel: Math.max(1, num(capVal('lots', String(orderSz)), 1)), contract, leverage: lev,
+  }) : null;
   const dl = info && info.delta && !info.delta.error ? info.delta : null;       // what Delta really holds
   const recLots = info ? info.lots : [];
   const recAvg = recLots.length ? recLots.reduce((a, l) => a + l[1], 0) / recLots.length : null;
@@ -167,7 +192,42 @@ export default function Bot({ names, selected, setSelected, row, act, busy, refr
         h(T, null, `${fl.freeNow} lot${fl.freeNow === 1 ? '' : 's'} paid for so far (one lot = ${money(fl.oneLot)}).`),
         h(T, { color: C.dim, size: 13 }, `To get ${target} free: ${money(fl.profitNeeded)} of profit. Still needed: ${money(fl.profitLeft)}.`),
         h(T, { color: C.sky, style: { marginTop: 6 } },
-          fl.cyclesLeft === null ? '' : fl.cyclesLeft === 0 ? 'Done: your profit already covers them.' : `About ${fl.cyclesLeft} more cycles (each earns about ${money(cyc, 3)} after fees).`)) : null,
+          fl.cyclesLeft === null ? '' : fl.cyclesLeft === 0 ? 'Done: your profit already covers them.' : `About ${fl.cyclesLeft} more cycles (each earns about ${money(cyc, 3)} after fees).`),
+        fl.cyclesLeft > 0 ? (() => {
+          if (!pace) return h(T, { color: C.dim, size: 13, style: { marginTop: 6 } }, 'Working out how long that takes from past prices...');
+          const d30 = daysAtPace(fl.cyclesLeft, pace.d30 * 30, 30, orderSz);
+          const d365 = pace.d365 !== undefined ? daysAtPace(fl.cyclesLeft, pace.d365 * 365, 365, orderSz) : null;
+          return h(View, { style: { marginTop: 6 } },
+            h(T, { color: C.dim, size: 13 }, d30 === null ? 'The last 30 days gave no finished cycles at this step.' : `At the pace of the last 30 days: ${span(d30)}.`),
+            pace.d365 === undefined ? h(T, { color: C.dim, size: 13 }, 'Checking the last 12 months...')
+              : h(T, { color: C.dim, size: 13 }, d365 === null ? 'The last 12 months gave no finished cycles at this step.' : `At the pace of the last 12 months: ${span(d365)}.`));
+        })() : null) : null,
+
+      // ---- capital calculator
+      ready ? h(Card, null,
+        h(Label, null, 'Capital for a grid range'),
+        h(T, { color: C.dim, size: 12, style: { marginVertical: 6 } }, 'One buy at the top price and at every step down to the bottom price. Shows what to load so all those lots can be held.'),
+        h(Row, null,
+          h(View, { style: { flex: 1, marginRight: 8 } }, h(Field, { label: 'Top price', value: capVal('top', price ? String(Math.round(price * 100) / 100) : ''), onChangeText: (v) => setCap({ ...cap, top: v }), keyboard: 'decimal-pad' })),
+          h(View, { style: { flex: 1 } }, h(Field, { label: 'Bottom price', value: cap.bottom, onChangeText: (v) => setCap({ ...cap, bottom: v }), keyboard: 'decimal-pad' }))),
+        h(Row, null,
+          h(View, { style: { flex: 1, marginRight: 8 } }, h(Field, { label: 'Step', value: capVal('step', s.Step), onChangeText: (v) => setCap({ ...cap, step: v }), keyboard: 'decimal-pad' })),
+          h(View, { style: { flex: 1 } }, h(Field, { label: 'Lots per level', value: capVal('lots', String(orderSz)), onChangeText: (v) => setCap({ ...cap, lots: v }), keyboard: 'numeric' }))),
+        calc ? h(View, null,
+          h(Row, null,
+            h(Stat, { label: 'Levels', value: String(calc.levels) }),
+            h(Stat, { label: 'Lots', value: String(calc.lots) }),
+            h(Stat, { label: 'Lots worth', value: money(calc.value, 0) })),
+          h(Gap, { n: 10 }),
+          h(Row, null,
+            h(Stat, { label: 'Margin', value: calc.margin === null ? '-' : money(calc.margin, 0) }),
+            h(Stat, { label: 'Paper loss at bottom', value: money(calc.paperLoss, 0), color: C.red })),
+          h(Gap, { n: 12 }),
+          calc.keep === null ? null : h(View, null,
+            h(Label, null, 'Keep at least'),
+            h(Big, { color: C.sky }, money(calc.keep, 0)),
+            h(T, { color: C.dim, size: 12, style: { marginTop: 4 } }, `Margin plus paper loss, plus 10% cushion, at ${lev}x leverage.`)))
+          : h(T, { color: C.dim, size: 13 }, 'Fill the bottom price (below the top) to see the result.')) : null,
 
       // ---- next orders
       ready ? h(Card, null,

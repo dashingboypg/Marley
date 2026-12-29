@@ -102,28 +102,40 @@ export function risk({ held, avgCost, price, anchor, contract, leverage, maxPosi
   };
 }
 
-// the deepest a grid would have been bought: one lot per level from the high down to the low of the worst fall
-export function maxExposure({ peak, trough, step, contract, lotsPerLevel = 1 }) {
-  if (!(step > 0) || !(peak > trough)) return { lots: 0, capital: 0 };
-  const n = Math.floor((peak - trough) / step + 1e-9);
-  let lots = 0, capital = 0;
-  for (let i = 1; i <= n; i++) {
-    const p = peak - i * step;
-    if (p <= 0) break;
-    lots += lotsPerLevel; capital += p * contract * lotsPerLevel;
-  }
-  return { lots, capital };
+// money tied up when `lots` levels below `anchor` are held, one buy per level, each at its own price
+export function gridCapital({ anchor, step, lots, contract, lotsPerLevel = 1 }) {
+  if (!(step > 0) || !(lots > 0)) return 0;
+  return contract * lotsPerLevel * (lots * anchor - step * lots * (lots + 1) / 2);
+}
+
+// capital calculator: buy one lot at the top price and at every step down to the bottom price
+export function calcCapital({ top, bottom, step, lotsPerLevel, contract, leverage, cushion = 0.1 }) {
+  if (!(top > bottom) || !(bottom > 0) || !(step > 0) || !(contract > 0)) return null;
+  const levels = Math.floor((top - bottom) / step + 1e-9) + 1;
+  const lots = levels * lotsPerLevel;
+  const value = contract * lotsPerLevel * (levels * top - step * levels * (levels - 1) / 2);
+  const paperLoss = contract * lotsPerLevel * (levels * (top - bottom) - step * levels * (levels - 1) / 2);
+  const margin = leverage > 0 ? value / leverage : null;
+  const keep = margin === null ? null : (margin + paperLoss) * (1 + cushion);
+  return { levels, lots, value, paperLoss, margin, keep, lowest: top - (levels - 1) * step };
+}
+
+// days to finish `cyclesLeft` lot-cycles at the pace the grid showed over `days` (cycles counted for one lot per level)
+export const daysAtPace = (cyclesLeft, gridCycles, days, lotsPerLevel = 1) =>
+  gridCycles > 0 && days > 0 ? Math.ceil(cyclesLeft / (gridCycles / days * lotsPerLevel)) : null;
+
+export function span(days) {
+  if (days === null || days === undefined) return '';
+  if (days < 2) return 'about a day';
+  if (days < 60) return `about ${days} days`;
+  if (days < 730) return `about ${Math.round(days / 30)} months`;
+  return `about ${(days / 365).toFixed(1)} years`;
 }
 
 // held lots whose sell level is already at or below the price (they sell as soon as the bot runs)
 export const dueNow = (lots, price) => (price ? lots.filter(([sell]) => sell <= price + 1e-9).length : 0);
 
 // moves report -> cycles and gross earning per lot (a cycle is one move down and one move up)
-export function movesEarning(report, size, contract) {
-  const cycles = Math.floor((report?.moves ?? 0) / 2);
-  return { cycles, perLot: cycles * size * contract };
-}
-
 export const ago = (sec) => {
   if (sec < 90) return 'just now';
   if (sec < 5400) return Math.round(sec / 60) + ' min';

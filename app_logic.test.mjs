@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { num, money, signed, px, cycleNet, freeLots, ladderTable, buyLevels, risk, maxExposure, dueNow, movesEarning, ago, bucketLabel, marginFor } from './app_logic.js';
+import { num, money, signed, px, cycleNet, freeLots, ladderTable, buyLevels, risk, gridCapital, calcCapital, daysAtPace, span, dueNow, ago, bucketLabel, marginFor } from './app_logic.js';
 
 assert.equal(num('1,234.5'), 1234.5); assert.equal(num('abc', 7), 7); assert.equal(num(null), null);
 assert.equal(money(-3.456), '-$3.46'); assert.equal(signed(2), '+$2.00'); assert.equal(signed(-0.1), '-$0.10');
@@ -45,16 +45,25 @@ assert.equal(big.room, 40); assert.equal(big.capped, true); assert.ok(big.lowest
 assert.equal(risk({ held: 0, price: 36, contract: 0.1, leverage: 2, maxPosition: 0, step: 1 }).lowestBuy, null);
 assert.equal(risk({ held: 5, avgCost: null, price: 36, contract: 0.1, leverage: 2, maxPosition: 5, step: 1 }).avgCost, null);
 
-// max exposure: worst fall 20 -> 12 at step 1 = 8 levels (19..12), 0.1 per lot, 2 lots per level
-const mx = maxExposure({ peak: 20, trough: 12, step: 1, contract: 0.1, lotsPerLevel: 2 });
-assert.equal(mx.lots, 16); assert.ok(Math.abs(mx.capital - (19 + 18 + 17 + 16 + 15 + 14 + 13 + 12) * 0.1 * 2) < 1e-9);
-assert.deepEqual(maxExposure({ peak: 5, trough: 5, step: 1, contract: 1 }), { lots: 0, capital: 0 });
-assert.equal(maxExposure({ peak: 3, trough: 0, step: 1, contract: 1 }).lots, 2);      // the level at 0 is not a price
+// capital held when 8 levels below 20 are bought (19..12), 0.1 per lot, 2 lots per level
+assert.ok(Math.abs(gridCapital({ anchor: 20, step: 1, lots: 8, contract: 0.1, lotsPerLevel: 2 }) - (19 + 18 + 17 + 16 + 15 + 14 + 13 + 12) * 0.1 * 2) < 1e-9);
+assert.equal(gridCapital({ anchor: 20, step: 1, lots: 0, contract: 0.1 }), 0);
+
+// calculator: SOXLBUSD 100 down to 28.5 by 0.5, 1 lot, 0.1 contract, 4.5x -> 144 levels
+const cc = calcCapital({ top: 100, bottom: 28.5, step: 0.5, lotsPerLevel: 1, contract: 0.1, leverage: 4.5 });
+assert.equal(cc.levels, 144); assert.equal(cc.lots, 144);
+assert.ok(Math.abs(cc.value - 925.2) < 1e-6); assert.ok(Math.abs(cc.paperLoss - 514.8) < 1e-6);
+assert.ok(Math.abs(cc.margin - 925.2 / 4.5) < 1e-6); assert.ok(Math.abs(cc.keep - (925.2 / 4.5 + 514.8) * 1.1) < 1e-6);
+assert.equal(cc.lowest, 28.5);
+assert.equal(calcCapital({ top: 20, bottom: 30, step: 1, lotsPerLevel: 1, contract: 1, leverage: 1 }), null);
+assert.equal(calcCapital({ top: 10, bottom: 5, step: 1, lotsPerLevel: 3, contract: 1, leverage: 0 }).keep, null);
+assert.equal(calcCapital({ top: 10, bottom: 8.4, step: 1, lotsPerLevel: 1, contract: 1, leverage: 1 }).levels, 2);   // 10, 9 (8 is below 8.4... 8.4 > 8)
+
+assert.equal(daysAtPace(3600, 600, 30), 180); assert.equal(daysAtPace(3600, 600, 30, 2), 90); assert.equal(daysAtPace(10, 0, 30), null);
+assert.equal(span(1), 'about a day'); assert.equal(span(45), 'about 45 days'); assert.equal(span(180), 'about 6 months'); assert.equal(span(900), 'about 2.5 years');
 assert.equal(dueNow([[10, 9], [12, 9], [11, 9]], 11), 2);
 assert.equal(dueNow([[10, 9]], null), 0);
 
-assert.deepEqual(movesEarning({ moves: 57 }, 1, 0.1), { cycles: 28, perLot: 2.8000000000000003 });
-assert.deepEqual(movesEarning(null, 1, 0.1), { cycles: 0, perLot: 0 });
 assert.equal(ago(30), 'just now'); assert.equal(ago(600), '10 min'); assert.equal(ago(7200), '2 h'); assert.equal(ago(400000), '5 d');
 assert.equal(bucketLabel(0, 'hour'), '05:30'); assert.equal(bucketLabel(0, 'day'), '01/01');
 console.log('logic ok');

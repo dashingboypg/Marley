@@ -19,6 +19,7 @@ Users live in state-api/users.json (scrypt password hashes). Manage them from th
     python marley_api.py invite [--days 7]        # prints a one-time sign-up code
 Serve:  waitress-serve --listen=127.0.0.1:8787 marley_api:app    (Caddy puts HTTPS in front)
 """
+import math
 import string
 import datetime, getpass, glob, hashlib, hmac, json, logging, os, re, secrets, subprocess, sys, threading, time
 from typing import Callable, Dict, List, Optional
@@ -368,9 +369,19 @@ def day_base(name: str, net: float, cycles: int, today: Optional[str] = None) ->
 
 
 # ------------------------------------------------------------------ move counting (public candles)
-def count_buckets(candles, size: float, bucket: int) -> List[list]:
-    """Moves of `size`, counted along open-low-high-close paths; returns [[bucket_start, count], ...]."""
-    out, pivot, cur, n = [], None, None, 0
+def simulate_grid(candles, size: float, bucket: int) -> dict:
+    """Replay a long-only grid on the candles, along open-low-high-close paths.
+
+    The grid starts at the first price (the anchor). It buys one lot at every level below the anchor
+    as the price falls through it, and sells that lot one step above where it was bought. Nothing is
+    ever bought above the anchor, so climbs above it earn nothing, exactly as the bot behaves.
+    Because the lots held are always the levels 1..m below the anchor, one number (m) is enough.
+    Returns the number of buys and sells per time bucket, the finished cycles, the most lots held at once
+    and the lots still held at the end."""
+    eps = 1e-9
+    anchor = candles[0][1]
+    m = peak = cycles = 0
+    out, cur, n = [], None, 0
     for t, o, h, l, c in candles:
         b = t - t % bucket
         if cur is None:
@@ -379,37 +390,37 @@ def count_buckets(candles, size: float, bucket: int) -> List[list]:
             out.append([cur, n])
             cur, n = b, 0
         for p in ([o, l, h, c] if c >= o else [o, h, l, c]):
-            if pivot is None:
-                pivot = p
-                continue
-            while p >= pivot + size:
-                pivot += size; n += 1
-            while p <= pivot - size:
-                pivot -= size; n += 1
+            d = (anchor - p) / size
+            down = int(math.floor(d + eps))
+            if down > m:                                   # price fell through new levels: buy those lots
+                n += down - m
+                m = down
+                peak = max(peak, m)
+            else:
+                keep = max(0, int(math.ceil(d - eps)))     # price rose: lots whose sell level is reached are sold
+                if keep < m:
+                    n += m - keep
+                    cycles += m - keep
+                    m = keep
     if cur is not None:
         out.append([cur, n])
-    return out
+    return {"buckets": out, "cycles": cycles, "max_lots": peak, "held_end": m, "anchor": anchor}
 
 
-def worst_drop(candles) -> dict:
-    """Biggest fall from a running high along the candle paths: how deep a grid would have been bought."""
-    peak, worst, w_peak, w_low = None, 0.0, None, None
-    for t, o, h, l, c in candles:
-        for p in ([o, l, h, c] if c >= o else [o, h, l, c]):
-            if peak is None or p > peak:
-                peak = p
-            if peak - p > worst:
-                worst, w_peak, w_low = peak - p, peak, p
-    return {"worst_drop": round(worst, 8), "drop_from": w_peak, "drop_to": w_low}
-
-
-def moves_report(candles, size: float, bucket: int) -> dict:
-    rows = count_buckets(candles, size, bucket)
+def moves_report(candles, size: float, bucket: int, keep_buckets: int = 60) -> dict:
+    sim = simulate_grid(candles, size, bucket)
+    rows = sim["buckets"]
     hi = max(c[2] for c in candles)
     lo = min(c[3] for c in candles)
-    return {"moves": sum(r[1] for r in rows), "high": hi, "low": lo,
+    return {"moves": sum(r[1] for r in rows), "cycles": sim["cycles"], "max_lots": sim["max_lots"],
+            "held_end": sim["held_end"], "anchor": sim["anchor"], "high": hi, "low": lo,
             "range_pct": round(100 * (hi - lo) / lo, 2) if lo else None,
-            "first": candles[0][1], "last": candles[-1][4], "buckets": rows, **worst_drop(candles)}
+            "first": candles[0][1], "last": candles[-1][4], "buckets": rows[-keep_buckets:]}
+
+
+def candle_resolution(days: float) -> str:
+    """1 minute candles are exact but slow to fetch; longer looks use coarser candles."""
+    return "1m" if days <= 30 else "5m" if days <= 92 else "15m"
 
 
 # ------------------------------------------------------------------ the app
@@ -907,25 +918,26 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
             per = request.args.get("per", "day")
         except ValueError:
             return err("size and days must be numbers")
-        if not (size > 0) or not (0 < days <= 30):
-            return err("size must be above 0 and days between 0 and 30")
-        bucket = {"1m": 60, "15m": 900, "hour": 3600, "day": 86400}.get(per)
+        if not (size > 0) or not (0 < days <= 366):
+            return err("size must be above 0 and days between 0 and 366")
+        bucket = {"5m": 300, "15m": 900, "hour": 3600, "day": 86400}.get(per)
         if not bucket:
-            return err("per must be 1m, 15m, hour or day")
+            return err("per must be 5m, 15m, hour or day")
+        res = candle_resolution(days)
         end = int(time.time())
         try:
             if candle_fetcher:
-                cs = candle_fetcher(sym, "1m", end - int(days * 86400), end)
+                cs = candle_fetcher(sym, res, end - int(days * 86400), end)
             else:
                 from candles import fetch_candles
-                cs = fetch_candles(sym, "1m", end - int(days * 86400), end,
+                cs = fetch_candles(sym, res, end - int(days * 86400), end,
                                    cache_dir=os.path.join(API_DIR, "candles"))
         except Exception as e:
             return err(f"could not get candles: {type(e).__name__}", 502)
         if not cs:
             return err("no candles for that symbol", 404)
         rep = moves_report(cs, size, bucket)
-        rep.update({"symbol": sym, "size": size, "days": days, "per": per})
+        rep.update({"symbol": sym, "size": size, "days": days, "per": per, "res": res})
         return jsonify(rep)
 
     return app

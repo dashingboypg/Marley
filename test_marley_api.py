@@ -154,23 +154,53 @@ def test_bot_status_from_ledger(monkeypatch=None):
         os.remove(p); os.rmdir(d)
 
 
-def test_move_counting_and_endpoint():
-    # 10 -> 12.2 (2 up) -> 9.9 (2 down: 11, 10) over two hours
-    cs = [(0, 10, 10.5, 9.5, 10), (60, 10, 12.2, 10, 12), (3600, 12, 12, 9.9, 10)]
-    assert m.count_buckets(cs, 1, 86400) == [[0, 4]]
-    hrs = m.count_buckets(cs, 1, 3600)
-    assert hrs == [[0, 2], [3600, 2]]
+def test_grid_simulation_only_trades_below_the_start_price():
+    # climbs above the start (10) earn nothing: 10 -> 14 -> 10 is no trade at all
+    up = [(0, 10, 14, 10, 10)]
+    r = m.simulate_grid(up, 1, 86400)
+    assert r["cycles"] == 0 and r["max_lots"] == 0 and r["buckets"] == [[0, 0]]
+    # 10 -> 7.5 (buys at 9, 8) -> 9.5 (lot bought at 9 sells at 10? no: price only reaches 9.5, nothing sells)
+    r = m.simulate_grid([(0, 10, 10, 7.5, 7.5), (60, 7.5, 9.5, 7.5, 9.5)], 1, 86400)
+    assert r["max_lots"] == 2 and r["cycles"] == 1 and r["held_end"] == 1     # lot at 8 sold at 9; lot at 9 waits for 10
+    # on to 10.5: the lot bought at 9 sells at 10; then 12 above the start adds nothing
+    r = m.simulate_grid([(0, 10, 10, 7.5, 7.5), (60, 7.5, 12, 7.5, 12)], 1, 86400)
+    assert r["cycles"] == 2 and r["held_end"] == 0 and r["max_lots"] == 2
+    # a deeper second dip re-buys the same levels: 10 -> 8 -> 10 -> 8 -> 10 is 2 lots x 2 round trips
+    cs = [(0, 10, 10, 8, 8), (60, 8, 10, 8, 10), (120, 10, 10, 8, 8), (180, 8, 10, 8, 10)]
+    r = m.simulate_grid(cs, 1, 86400)
+    assert r["cycles"] == 4 and r["max_lots"] == 2
+    # a gap down through several levels buys them all, one lot per level
+    r = m.simulate_grid([(0, 10, 10, 10, 10), (60, 5, 5, 5, 5)], 1, 86400)
+    assert r["max_lots"] == 5 and r["buckets"] == [[0, 5]]
+    # buckets: buys and sells counted in the hour they happen
+    cs = [(0, 10, 10, 8, 8), (3600, 8, 10, 8, 10)]
+    assert m.simulate_grid(cs, 1, 3600)["buckets"] == [[0, 2], [3600, 2]]
+
+
+def test_move_endpoint_and_resolution():
+    cs = [(0, 10, 10, 8, 8), (3600, 8, 10, 8, 10)]
     rep = m.moves_report(cs, 1, 3600)
-    assert rep["moves"] == 4 and rep["high"] == 12.2 and rep["low"] == 9.5
-    c, _, _ = setup()
-    app = m.create_app(secrets_client=FakeSecrets(), candle_fetcher=lambda s, r, a, b: cs, sign_key="test-key")
+    assert rep["moves"] == 4 and rep["cycles"] == 2 and rep["max_lots"] == 2 and rep["held_end"] == 0
+    assert rep["high"] == 10 and rep["low"] == 8 and rep["anchor"] == 10
+    assert m.candle_resolution(7) == "1m" and m.candle_resolution(30) == "1m"
+    assert m.candle_resolution(90) == "5m" and m.candle_resolution(180) == "15m" and m.candle_resolution(365) == "15m"
+    seen = []
+    def fetcher(sym, res, a, b):
+        seen.append(res)
+        return cs
+    app = m.create_app(secrets_client=FakeSecrets(), candle_fetcher=fetcher, sign_key="test-key")
     c = app.test_client(); _, h = login(c)
     j = c.get("/api/moves?symbol=SOXLBUSD&size=1&days=1&per=hour", headers=h).get_json()
-    assert j["moves"] == 4 and j["symbol"] == "SOXLBUSD"
+    assert j["moves"] == 4 and j["symbol"] == "SOXLBUSD" and j["res"] == "1m" and j["cycles"] == 2
+    assert c.get("/api/moves?symbol=SOXLBUSD&size=1&days=365&per=day", headers=h).get_json()["res"] == "15m"
+    assert c.get("/api/moves?symbol=SOXLBUSD&size=1&days=90&per=5m", headers=h).get_json()["res"] == "5m"
+    assert c.get("/api/moves?symbol=SOXLBUSD&size=1&days=7&per=1m", headers=h).status_code == 400
     assert c.get("/api/moves?symbol=bad%20sym", headers=h).status_code == 400
     assert c.get("/api/moves?symbol=SOXLBUSD&size=0", headers=h).status_code == 400
     assert c.get("/api/moves?symbol=SOXLBUSD&days=999", headers=h).status_code == 400
     assert c.get("/api/moves?symbol=SOXLBUSD", headers=h).status_code == 200
+    many = [(i * 60, 10, 10, 9, 10) for i in range(300)]          # 300 one-minute buckets: only the last 60 are sent
+    assert len(m.moves_report(many, 1, 60)["buckets"]) == 60
 
 
 def test_password_hashing():
@@ -520,11 +550,3 @@ def test_notices_only_while_running_and_in_plain_words():
     assert "could not be matched with the bot's record" in a[0] and a[1] == "Delta refused a buy"
     assert "1 order on Delta" in a[0]
     assert "orders on Delta" in m.plain_alert("unverified orders: 3")
-
-
-def test_moves_report_has_the_worst_drop():
-    # path: 10 -> 14 -> 11 (drop 3) -> 20 -> 12 (drop 8) -> 13
-    cs = [(0, 10, 14, 10, 14), (60, 14, 14, 11, 11), (120, 11, 20, 11, 20), (180, 20, 20, 12, 12), (240, 12, 13, 12, 13)]
-    r = m.moves_report(cs, 1.0, 60)
-    assert r["worst_drop"] == 8 and r["drop_from"] == 20 and r["drop_to"] == 12
-    assert m.worst_drop([(0, 5, 6, 5, 6)])["worst_drop"] == 0
