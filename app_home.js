@@ -10,7 +10,7 @@ function BotCard({ row, busy, onOpen, act }) {
   return h(Card, null,
     h(Pressable, { onPress: () => onOpen(row.name) },
       h(Row, { style: { justifyContent: 'space-between' } },
-        h(Row, null, h(Dot, { on: row.running }), h(T, { bold: true, size: 17 }, row.name)),
+        h(Row, null, h(Dot, { on: row.running && row.status !== 'restarting', color: row.status === 'restarting' ? C.amber : undefined }), h(T, { bold: true, size: 17 }, row.name)),
         h(T, { color: C.dim }, st ? st.symbol : '')),
       h(Gap, { n: 10 }),
       st ? h(View, null,
@@ -25,7 +25,7 @@ function BotCard({ row, busy, onOpen, act }) {
         st.alerts && st.alerts.length ? h(View, { style: { marginTop: 10 } }, h(Msg, null, st.alerts[st.alerts.length - 1])) : null)
         : h(T, { color: row.setup_needed && row.setup_needed.length ? C.amber : C.dim },
           row.setup_needed && row.setup_needed.length ? 'Keys saved. Choose the instrument and settings to finish setup.'
-            : row.running ? 'Starting... the first numbers appear after the bot has run once.' : 'Not started yet.')),
+            : row.status === 'restarting' ? 'Restarting: the bot keeps stopping. Open it for details.' : row.running ? 'Starting... the first numbers appear after the bot has run once.' : 'Not started yet.')),
     h(Gap, { n: 12 }),
     h(Row, null,
       row.running
@@ -39,7 +39,7 @@ function BotCard({ row, busy, onOpen, act }) {
 
 export default function Home({ bots, error, loading, onRefresh, onOpen, act, busy }) {
   const total = bots.reduce((s, b) => s + (b.state ? b.state.today_net : 0), 0);
-  const running = bots.filter((b) => b.running).length;
+  const running = bots.filter((b) => b.status === 'running').length;
   return h(ScrollView, {
     style: { flex: 1 }, contentContainerStyle: { padding: PAD },
     refreshControl: h(RefreshControl, { refreshing: loading, onRefresh, tintColor: C.sky }),

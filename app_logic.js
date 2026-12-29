@@ -85,18 +85,38 @@ export function buyLevels(price, anchor, step, count) {
   return out;
 }
 
-export function risk({ lots, price, contract, leverage, maxPosition, step }) {
-  const held = lots.length;
-  const room = Math.max(0, (maxPosition ?? 0) - held);
-  const unreal = lots.reduce((s, [, cost]) => s + (price - cost) * contract, 0);
-  const avgCost = held ? lots.reduce((s, [, c]) => s + c, 0) / held : null;
+// risk for a bot: `held` and `avgCost` come from Delta when known, otherwise from the bot's record
+export function risk({ held, avgCost, price, anchor, contract, leverage, maxPosition, step }) {
+  const h = Math.max(0, held || 0);
+  const wanted = Math.max(0, (maxPosition ?? 0) - h);
+  const levels = step > 0 && wanted > 0 ? buyLevels(price, anchor, step, wanted) : [];
+  const levelsValue = levels.reduce((sum, p) => sum + p * contract, 0);
+  const marginNow = marginFor(h, price, contract, leverage);
   return {
-    held, room, avgCost, unreal,
-    marginNow: marginFor(held, price, contract, leverage),
-    marginFull: marginFor(maxPosition ?? held, price, contract, leverage),
-    lowestBuy: room > 0 && step > 0 ? price - room * step : null,
+    held: h, avgCost: h && avgCost ? avgCost : null,
+    unreal: h && avgCost ? (price - avgCost) * h * contract : 0,
+    levels, room: levels.length, wanted, capped: levels.length < wanted,
+    lowestBuy: levels.length ? levels[levels.length - 1] : null,
+    marginNow,
+    marginFull: leverage > 0 ? (marginNow ?? 0) + levelsValue / leverage : null,
   };
 }
+
+// the deepest a grid would have been bought: one lot per level from the high down to the low of the worst fall
+export function maxExposure({ peak, trough, step, contract, lotsPerLevel = 1 }) {
+  if (!(step > 0) || !(peak > trough)) return { lots: 0, capital: 0 };
+  const n = Math.floor((peak - trough) / step + 1e-9);
+  let lots = 0, capital = 0;
+  for (let i = 1; i <= n; i++) {
+    const p = peak - i * step;
+    if (p <= 0) break;
+    lots += lotsPerLevel; capital += p * contract * lotsPerLevel;
+  }
+  return { lots, capital };
+}
+
+// held lots whose sell level is already at or below the price (they sell as soon as the bot runs)
+export const dueNow = (lots, price) => (price ? lots.filter(([sell]) => sell <= price + 1e-9).length : 0);
 
 // moves report -> cycles and gross earning per lot (a cycle is one move down and one move up)
 export function movesEarning(report, size, contract) {

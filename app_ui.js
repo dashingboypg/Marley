@@ -57,8 +57,8 @@ export function Msg({ kind = 'info', children }) {
     h(Text, { style: { color: C.text, fontSize: 14 } }, children));
 }
 
-export function Dot({ on }) {
-  return h(View, { style: { width: 10, height: 10, borderRadius: 5, backgroundColor: on ? C.green : '#52607a', marginRight: 8 } });
+export function Dot({ on, color }) {
+  return h(View, { style: { width: 10, height: 10, borderRadius: 5, backgroundColor: color || (on ? C.green : '#52607a'), marginRight: 8 } });
 }
 
 export function Progress({ percent, color }) {

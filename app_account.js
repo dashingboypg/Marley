@@ -11,7 +11,7 @@ function ChangePassword({ onToken }) {
   const [o, setO] = useState(''); const [n, setN] = useState(''); const [n2, setN2] = useState('');
   const [busy, setBusy] = useState(false); const [msg, setMsg] = useState(null);
   async function go() {
-    if (n.length < 12) { setMsg({ kind: 'error', text: 'The new password needs at least 12 characters.' }); return; }
+    if (n.length < 8) { setMsg({ kind: 'error', text: 'The new password needs at least 8 characters.' }); return; }
     if (n !== n2) { setMsg({ kind: 'error', text: 'The two new passwords are different.' }); return; }
     setBusy(true); setMsg(null);
     try {
@@ -24,7 +24,7 @@ function ChangePassword({ onToken }) {
   return h(Card, null,
     h(Label, null, 'Change password'), h(Gap, { n: 8 }),
     h(Field, { label: 'Current password', value: o, onChangeText: setO, secure: true }),
-    h(Field, { label: 'New password (12+ characters)', value: n, onChangeText: setN, secure: true }),
+    h(Field, { label: 'New password (8+ characters)', value: n, onChangeText: setN, secure: true }),
     h(Field, { label: 'New password again', value: n2, onChangeText: setN2, secure: true }),
     msg ? h(Msg, { kind: msg.kind }, msg.text) : null,
     h(Btn, { title: busy ? 'Changing...' : 'Change password', onPress: go, disabled: busy }));

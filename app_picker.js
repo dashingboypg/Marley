@@ -14,7 +14,7 @@ export async function loadInstruments() {
   return memo.instruments;
 }
 
-export default function InstrumentPicker({ label, value, onChange, disabled, note }) {
+export default function InstrumentPicker({ label, value, onChange, disabled, note, mine }) {
   const [open, setOpen] = useState(false);
   const [list, setList] = useState(memo.instruments || null);
   const [err, setErr] = useState('');
@@ -27,9 +27,13 @@ export default function InstrumentPicker({ label, value, onChange, disabled, not
 
   const shown = useMemo(() => {
     const t = q.trim().toUpperCase();
-    const all = list || [];
-    return (t ? all.filter((i) => i.symbol.toUpperCase().includes(t) || (i.underlying || '').toUpperCase().includes(t)) : all).slice(0, 200);
-  }, [list, q]);
+    const own = (mine || []).filter(Boolean);
+    const all = (list || []).filter((i) => !own.includes(i.symbol));
+    const first = own.map((sym) => (list || []).find((i) => i.symbol === sym) || { symbol: sym, underlying: '', contract_value: memo.contract[sym] || '' })
+      .map((i) => ({ ...i, yours: true }));
+    const rows = [...first, ...all];
+    return (t ? rows.filter((i) => i.symbol.toUpperCase().includes(t) || (i.underlying || '').toUpperCase().includes(t)) : rows).slice(0, 200);
+  }, [list, q, (mine || []).join(',')]);
 
   // if Delta's list cannot be loaded, fall back to typing the name
   if (err && !list) {
@@ -63,7 +67,7 @@ export default function InstrumentPicker({ label, value, onChange, disabled, not
             onPress: () => { onChange(item.symbol); setOpen(false); setQ(''); },
             style: { paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: C.line },
           },
-            h(T, { bold: true }, item.symbol),
-            h(T, { color: C.dim, size: 12 }, `${item.underlying || ''}  -  one lot = ${item.contract_value}`)),
+            h(T, { bold: true }, item.symbol + (item.yours ? '   (yours)' : '')),
+            h(T, { color: C.dim, size: 12 }, `${item.underlying || ''}${item.contract_value ? '  -  one lot = ' + item.contract_value : ''}`)),
         }))));
 }

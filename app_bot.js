@@ -4,7 +4,7 @@ import { C, PAD } from './theme';
 import { h, Card, Row, Label, Big, T, Btn, Chip, Field, Msg, Gap, Dot, Progress, Spin } from './ui';
 import { api, memo } from './api';
 import InstrumentPicker from './picker';
-import { num, money, signed, px, cycleNet, freeLots, ladderTable, buyLevels, risk } from './logic';
+import { num, money, signed, px, cycleNet, freeLots, ladderTable, buyLevels, risk, dueNow } from './logic';
 
 const FIELDS = [
   ['Step', 'Buy step (price gap between lots)', 'Each lot is bought this far below the last one.'],
@@ -85,10 +85,17 @@ export default function Bot({ names, selected, setSelected, row, act, busy, refr
   const ready = info && price && contract;
   const cyc = ready && cstep ? cycleNet(cstep, price, contract) : 0;
   const fl = ready && st ? freeLots({ target, netProfit: st.net, price, contract, cycleProfit: cyc }) : null;
-  const rk = ready ? risk({ lots: info.lots, price, contract, leverage: lev, maxPosition: maxPos, step }) : null;
-  const sells = info ? info.lots.filter(([sell]) => !price || sell > price).slice(0, 5) : [];
-  const buys = ready && step ? buyLevels(price, info.anchor, step, 5) : [];
-  const ladder = ready && cstep ? ladderTable(info.lots, price, cstep, contract, 6, 6) : [];
+  const dl = info && info.delta && !info.delta.error ? info.delta : null;       // what Delta really holds
+  const recLots = info ? info.lots : [];
+  const recAvg = recLots.length ? recLots.reduce((a, l) => a + l[1], 0) / recLots.length : null;
+  const held = dl ? dl.lots : st ? st.held_lots : 0;
+  const avgCost = dl ? (dl.entry || null) : recAvg;
+  const rk = ready ? risk({ held, avgCost, price, anchor: info.anchor || (dl && dl.buys[0]) || price, contract, leverage: lev, maxPosition: maxPos, step }) : null;
+  const due = dueNow(recLots, price);
+  const sells = dl ? dl.sells.slice(0, 5) : recLots.filter(([sell]) => !price || sell > price).slice(0, 5).map(([sell]) => sell);
+  const buys = dl ? dl.buys.slice(0, 5) : ready && step ? buyLevels(price, info.anchor, step, 5) : [];
+  const ladder = ready && cstep && recLots.length ? ladderTable(recLots, price, cstep, contract, 6, 6) : [];
+  const status = info ? info.status : row && row.status;
   const running = info ? info.running : row && row.running;
   const setupNeeded = (info && info.setup_needed) || [];
   const hasRecord = !!(info && info.state);
@@ -103,19 +110,21 @@ export default function Bot({ names, selected, setSelected, row, act, busy, refr
     info ? h(View, null,
       h(Card, null,
         h(Row, { style: { justifyContent: 'space-between' } },
-          h(Row, null, h(Dot, { on: running }), h(T, { bold: true, size: 18 }, name)),
-          h(T, { color: C.dim }, info.symbol)),
+          h(Row, null, h(Dot, { on: running && status !== 'restarting', color: status === 'restarting' ? C.amber : undefined }), h(T, { bold: true, size: 18 }, name)),
+          h(T, { color: C.dim }, (status === 'restarting' ? 'Restarting  ' : running ? 'Running  ' : 'Stopped  ') + info.symbol)),
         h(Gap, { n: 8 }),
         h(Row, null,
           h(Stat, { label: 'Price', value: price ? px(price) : '-' }),
-          h(Stat, { label: 'Held', value: st ? `${st.held_lots} lots` : '-' }),
+          h(Stat, { label: 'Held', value: dl || st ? `${held} lots` : '-' }),
           h(Stat, { label: 'Cycles', value: st ? String(st.cycles_done) : '-' })),
         h(Gap, { n: 10 }),
         h(Row, null,
           h(Stat, { label: 'Net profit', value: st ? signed(st.net) : '-', color: st && st.net < 0 ? C.red : C.green }),
           h(Stat, { label: 'Fees', value: st ? money(st.fees) : '-' }),
           h(Stat, { label: 'Today', value: row && row.state ? signed(row.state.today_net) : '-' })),
-        !st ? h(T, { color: C.dim, size: 13, style: { marginTop: 10 } }, 'No record yet: the numbers appear after the bot has run once.') : null,
+        status === 'restarting' ? h(T, { color: C.amber, size: 13, style: { marginTop: 10 } }, 'Restarting: the bot keeps stopping and starting again. Look at the notice below or run: bot logs ' + name) : null,
+        !st ? h(T, { color: C.dim, size: 13, style: { marginTop: 10 } }, 'No record yet: profit and cycles appear after the bot has run once.') : null,
+        info.delta && info.delta.error ? h(T, { color: C.amber, size: 13, style: { marginTop: 10 } }, info.delta.error + ' Showing the bot\'s own record instead.') : null,
         h(Gap, { n: 12 }),
         h(Row, null,
           running
@@ -136,6 +145,9 @@ export default function Bot({ names, selected, setSelected, row, act, busy, refr
 
       info.alerts && info.alerts.length ? h(Card, null,
         h(Label, null, 'Latest notice'), h(Gap, { n: 4 }), h(T, null, info.alerts[info.alerts.length - 1])) : null,
+
+      due > 0 && !running ? h(Card, null,
+        h(T, null, `${due} held lot${due === 1 ? ' is' : 's are'} already above its sell price. ${due === 1 ? 'It sells' : 'They sell'} as soon as the bot starts.`)) : null,
 
       // ---- free lots
       fl ? h(Card, null,
@@ -159,11 +171,11 @@ export default function Bot({ names, selected, setSelected, row, act, busy, refr
 
       // ---- next orders
       ready ? h(Card, null,
-        h(Label, null, 'Next orders'),
+        h(Label, null, dl ? 'Open orders (live from Delta)' : 'Next orders'),
         h(Gap, { n: 6 }),
         h(Row, { style: { alignItems: 'flex-start' } },
-          h(View, { style: { flex: 1 } }, h(T, { color: C.green, bold: true }, 'Sells above'), sells.length ? sells.map(([sp]) => h(T, { key: 's' + sp }, px(sp))) : h(T, { color: C.dim }, 'none')),
-          h(View, { style: { flex: 1 } }, h(T, { color: C.sky, bold: true }, 'Buys below'), buys.length ? buys.map((b) => h(T, { key: 'b' + b }, px(b))) : h(T, { color: C.dim }, 'none')))) : null,
+          h(View, { style: { flex: 1 } }, h(T, { color: C.green, bold: true }, dl ? 'Sells on Delta' : 'Sells above'), sells.length ? sells.map((sp) => h(T, { key: 's' + sp }, px(sp))) : h(T, { color: C.dim }, 'none')),
+          h(View, { style: { flex: 1 } }, h(T, { color: C.sky, bold: true }, dl ? 'Buys on Delta' : 'Buys below'), buys.length ? buys.map((b) => h(T, { key: 'b' + b }, px(b))) : h(T, { color: C.dim }, 'none')))) : null,
 
       // ---- risk
       rk ? h(Card, null,
@@ -178,12 +190,14 @@ export default function Bot({ names, selected, setSelected, row, act, busy, refr
           h(Stat, { label: 'Margin used', value: rk.marginNow === null ? '-' : money(rk.marginNow) }),
           h(Stat, { label: 'Margin if full', value: rk.marginFull === null ? '-' : money(rk.marginFull) }),
           h(Stat, { label: 'Unrealised', value: signed(rk.unreal), color: rk.unreal < 0 ? C.red : C.green })),
-        rk.lowestBuy ? h(T, { color: C.dim, size: 13, style: { marginTop: 10 } }, `If every buy fills, the lowest one is about ${px(rk.lowestBuy)}.`) : null) : null,
+        rk.lowestBuy ? h(T, { color: C.dim, size: 13, style: { marginTop: 10 } },
+          rk.capped ? `Only ${rk.room} of the ${rk.wanted} lots left fit above zero at this step. If every buy fills, the lowest is about ${px(rk.lowestBuy)}.`
+            : `If every buy fills, the lowest one is about ${px(rk.lowestBuy)}.`) : null) : null,
 
       // ---- ladder profit and loss
       ladder.length ? h(Card, null,
         h(Label, null, 'Ladder profit and loss'),
-        h(T, { color: C.dim, size: 12, style: { marginVertical: 6 } }, 'If the price moved straight to each level: lots whose sell is reached are sold (booked against their cost), the rest are valued at that price. Rebuys not counted.'),
+        h(T, { color: C.dim, size: 12, style: { marginVertical: 6 } }, 'If the price moved straight to each level: lots whose sell is reached are sold, the rest are valued at that price.'),
         h(Row, { style: { marginBottom: 4 } }, h(T, { color: C.dim, size: 12, style: { flex: 1 } }, 'Price'), h(T, { color: C.dim, size: 12, style: { width: 56, textAlign: 'right' } }, 'Sold'), h(T, { color: C.dim, size: 12, style: { width: 90, textAlign: 'right' } }, 'Total')),
         ladder.map((r) => h(Row, { key: 'L' + r.k, style: { paddingVertical: 4, borderTopWidth: r.k === 0 ? 1 : 0, borderBottomWidth: r.k === 0 ? 1 : 0, borderColor: C.sky } },
           h(T, { style: { flex: 1 }, color: r.k === 0 ? C.sky : C.text }, px(r.price) + (r.k === 0 ? '  now' : '')),

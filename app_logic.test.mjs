@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import { num, money, signed, px, cycleNet, freeLots, ladderTable, buyLevels, risk, maxExposure, dueNow, movesEarning, ago, bucketLabel, marginFor } from './app_logic.js';
+
+assert.equal(num('1,234.5'), 1234.5); assert.equal(num('abc', 7), 7); assert.equal(num(null), null);
+assert.equal(money(-3.456), '-$3.46'); assert.equal(signed(2), '+$2.00'); assert.equal(signed(-0.1), '-$0.10');
+assert.equal(px(39.375), '39.375'); assert.equal(px(120.5), '120.50'); assert.equal(px(2.26), '2.26');
+
+// 1 lot SOXL: 0.1 contract, counter step 1, price 40: gross 0.10, fees 2*40*0.1*0.000236 = 0.001888
+assert.ok(Math.abs(cycleNet(1, 40, 0.1) - (0.1 - 0.001888)) < 1e-9);
+assert.equal(marginFor(100, 40, 0.1, 4), 100);
+assert.equal(marginFor(10, 40, 0.1, 0), null);
+
+// free lots: lot costs 4 USD at price 40; target 10 lots = 40 USD; profit so far 10 -> 2 free, 30 left, 30/0.098 -> 307 cycles
+const f = freeLots({ target: 10, netProfit: 10, price: 40, contract: 0.1, cycleProfit: 0.098 });
+assert.equal(f.freeNow, 2); assert.equal(f.profitNeeded, 40); assert.equal(f.profitLeft, 30);
+assert.equal(f.cyclesLeft, Math.ceil(30 / 0.098)); assert.equal(f.percent, 25);
+assert.equal(freeLots({ target: 1, netProfit: 99, price: 40, contract: 0.1, cycleProfit: 0.1 }).cyclesLeft, 0);
+assert.equal(freeLots({ target: 1, netProfit: 0, price: 40, contract: 0.1, cycleProfit: 0 }).cyclesLeft, null);
+
+// ladder: 3 lots bought at 38, sells at 37, 38, 39 with price 36; contract 0.1
+const lots = [[37, 38], [38, 38], [39, 38]];
+const t = ladderTable(lots, 36, 1, 0.1, 3, 1);
+const at = (p) => t.find((r) => r.price === p);
+assert.equal(at(36).sold, 0); assert.ok(Math.abs(at(36).unreal - (-2 * 3 * 0.1)) < 1e-9);
+assert.equal(at(37).sold, 1); assert.ok(Math.abs(at(37).realised - (-0.1)) < 1e-9);   // sold at 37, cost 38: real loss
+assert.equal(at(39).sold, 3); assert.ok(Math.abs(at(39).total - (-0.1 + 0 + 0.1)) < 1e-9);
+assert.equal(t[0].k, 3); assert.equal(t[t.length - 1].k, -1);
+
+// buy levels on a lattice: anchor 39.4, step 1, price 39.9 -> 39.4 first; price exactly on a level -> one below
+assert.deepEqual(buyLevels(39.9, 39.4, 1, 3), [39.4, 38.4, 37.4]);
+assert.deepEqual(buyLevels(39.4, 39.4, 1, 2), [38.4, 37.4]);
+assert.deepEqual(buyLevels(36, 39.4, 1, 2), [35.4, 34.4]);
+assert.deepEqual(buyLevels(5, 5, 2, 5), [3, 1]);                 // stops above zero
+assert.deepEqual(buyLevels(40, null, 1, 2), [39, 38]);
+
+const r = risk({ held: 3, avgCost: 38, price: 36, anchor: 39.4, contract: 0.1, leverage: 4.5, maxPosition: 10, step: 1 });
+assert.equal(r.held, 3); assert.equal(r.room, 7); assert.equal(r.capped, false); assert.ok(Math.abs(r.lowestBuy - 29.4) < 1e-9);
+assert.ok(Math.abs(r.avgCost - 38) < 1e-9); assert.ok(Math.abs(r.unreal - (-0.6)) < 1e-9);
+// margin if full = margin on 3 held at 36 + each of the 7 levels at its own price
+const lv = r.levels.reduce((x, p) => x + p * 0.1, 0);
+assert.ok(Math.abs(r.marginFull - (3 * 36 * 0.1 / 4.5 + lv / 4.5)) < 1e-9);
+// no negative prices: 100 lots at step 1 from 40 only fits 39 levels above zero
+const big = risk({ held: 0, avgCost: null, price: 40.167, anchor: null, contract: 0.1, leverage: 4.5, maxPosition: 100, step: 1 });
+assert.equal(big.room, 40); assert.equal(big.capped, true); assert.ok(big.lowestBuy > 0 && big.lowestBuy < 1.2);
+assert.equal(risk({ held: 0, price: 36, contract: 0.1, leverage: 2, maxPosition: 0, step: 1 }).lowestBuy, null);
+assert.equal(risk({ held: 5, avgCost: null, price: 36, contract: 0.1, leverage: 2, maxPosition: 5, step: 1 }).avgCost, null);
+
+// max exposure: worst fall 20 -> 12 at step 1 = 8 levels (19..12), 0.1 per lot, 2 lots per level
+const mx = maxExposure({ peak: 20, trough: 12, step: 1, contract: 0.1, lotsPerLevel: 2 });
+assert.equal(mx.lots, 16); assert.ok(Math.abs(mx.capital - (19 + 18 + 17 + 16 + 15 + 14 + 13 + 12) * 0.1 * 2) < 1e-9);
+assert.deepEqual(maxExposure({ peak: 5, trough: 5, step: 1, contract: 1 }), { lots: 0, capital: 0 });
+assert.equal(maxExposure({ peak: 3, trough: 0, step: 1, contract: 1 }).lots, 2);      // the level at 0 is not a price
+assert.equal(dueNow([[10, 9], [12, 9], [11, 9]], 11), 2);
+assert.equal(dueNow([[10, 9]], null), 0);
+
+assert.deepEqual(movesEarning({ moves: 57 }, 1, 0.1), { cycles: 28, perLot: 2.8000000000000003 });
+assert.deepEqual(movesEarning(null, 1, 0.1), { cycles: 0, perLot: 0 });
+assert.equal(ago(30), 'just now'); assert.equal(ago(600), '10 min'); assert.equal(ago(7200), '2 h'); assert.equal(ago(400000), '5 d');
+assert.equal(bucketLabel(0, 'hour'), '05:30'); assert.equal(bucketLabel(0, 'day'), '01/01');
+console.log('logic ok');

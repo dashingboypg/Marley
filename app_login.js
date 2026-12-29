@@ -24,7 +24,7 @@ export default function Login({ onLogin }) {
   async function signUp() {
     if (!code.trim()) { setErr('Enter your invite code.'); return; }
     if (!u.trim()) { setErr('Choose a username.'); return; }
-    if (p.length < 12) { setErr('The password needs at least 12 characters.'); return; }
+    if (p.length < 8) { setErr('The password needs at least 8 characters.'); return; }
     if (p !== p2) { setErr('The two passwords are different.'); return; }
     setBusy(true); setErr('');
     try { await onLogin(await api.signup(code.trim(), u.trim(), p)); } catch (e) { setErr(e.message); } finally { setBusy(false); }
@@ -37,7 +37,7 @@ export default function Login({ onLogin }) {
     h(Msg, { kind: 'error' }, err),
     up ? h(Field, { label: 'Invite code', value: code, onChangeText: setCode, autoCap: 'characters', placeholder: 'XXXXX-XXXXX' }) : null,
     h(Field, { label: up ? 'Choose a username' : 'Username', value: u, onChangeText: setU }),
-    h(Field, { label: up ? 'Password (12 or more characters)' : 'Password', value: p, onChangeText: setP, secure: true }),
+    h(Field, { label: up ? 'Password (8 or more characters)' : 'Password', value: p, onChangeText: setP, secure: true }),
     up ? h(Field, { label: 'Password again', value: p2, onChangeText: setP2, secure: true }) : null,
     h(Gap, { n: 6 }),
     up

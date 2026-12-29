@@ -31,7 +31,10 @@ class FakeSecrets:
         self.deleted = getattr(self, "deleted", []) + [n]
 
 
-def setup(tmp_bots=("BhavuSox",), verify=None, active=lambda n: False):
+FAKE_VIEW = {"lots": 92, "entry": 38.308, "buys": [39.1, 38.1], "sells": [40.1, 41.1, 42.1]}
+
+
+def setup(tmp_bots=("BhavuSox",), verify=None, active=lambda n: False, restarting=lambda n: False, view=None):
     try:
         os.remove(m._invites_path())
     except OSError:
@@ -42,7 +45,8 @@ def setup(tmp_bots=("BhavuSox",), verify=None, active=lambda n: False):
     sec = FakeSecrets()
     app = m.create_app(secrets_client=sec, bot_runner=lambda c, n, e=None: (calls.append((c, n, e)) or (0, "ok")),
                        active=active, price=lambda s: 35.6, sign_key="test-key",
-                       verify=verify or (lambda k, s: (True, "")), symbol_ok=lambda s: s != "NOPE", contract=lambda s: 0.1)
+                       verify=verify or (lambda k, s: (True, "")), symbol_ok=lambda s: s != "NOPE", contract=lambda s: 0.1,
+                       restarting=restarting, delta_view=view or (lambda k, sec_, sym: dict(FAKE_VIEW)))
     return app.test_client(), sec, calls
 
 
@@ -452,3 +456,75 @@ def test_public_instruments_parser(monkeypatch):
     monkeypatch.setattr(requests, "get", lambda *a, **k: R())
     out = m.public_instruments()
     assert [o["symbol"] for o in out] == ["BTCUSD", "SOXLBUSD"] and out[1]["contract_value"] == 0.1
+
+
+# ------------------------------------------------------------------ build 1b: Delta view, status, short passwords
+def test_password_minimum_is_eight():
+    c, _, _ = setup()
+    h = _admin(c)
+    code = c.post("/api/invites", headers=h, json={}).get_json()["code"]
+    assert c.post("/api/signup", json={"code": code, "username": "short1", "password": "1234567"}).status_code == 400
+    r = c.post("/api/signup", json={"code": code, "username": "short1", "password": "12345678"})
+    assert r.status_code == 201
+    _, h2 = login(c, "short1", "12345678")
+    assert c.post("/api/password", headers=h2, json={"old": "12345678", "new": "1234567"}).status_code == 400
+    assert c.post("/api/password", headers=h2, json={"old": "12345678", "new": "abcdefgh"}).status_code == 200
+    assert c.post("/api/login", json={"username": "short1", "password": "abcdefgh"}).status_code == 200
+
+
+def test_status_has_three_states_and_restarting_counts_as_on():
+    _fresh_base()
+    c, _, _ = setup(restarting=lambda n: True)
+    _, h = login(c)
+    row = c.get("/api/bots/BhavuSox", headers=h).get_json()
+    assert row["status"] == "restarting" and row["running"] is True
+    assert c.delete("/api/accounts/BhavuSox", headers=h, json={"confirm": "BhavuSox"}).status_code == 409
+    c, _, _ = setup(active=lambda n: True)
+    _, h = login(c)
+    row = c.get("/api/bots/BhavuSox", headers=h).get_json()
+    assert row["status"] == "running" and row["running"] is True
+    c, _, _ = setup()
+    _, h = login(c)
+    row = c.get("/api/bots/BhavuSox", headers=h).get_json()
+    assert row["status"] == "stopped" and row["running"] is False
+
+
+def test_info_shows_what_delta_really_holds_and_survives_delta_errors():
+    _fresh_base()
+    c, _, _ = setup()
+    _, h = login(c)
+    j = c.get("/api/bots/BhavuSox/info", headers=h).get_json()
+    assert j["delta"] == FAKE_VIEW and j["state"] is None               # no record, but Delta holds 92 lots
+    assert "KEY123" not in json.dumps(j) and "SEC456" not in json.dumps(j)
+    def boom(k, s_, sym):
+        raise RuntimeError("down")
+    c, _, _ = setup(view=boom)
+    _, h = login(c)
+    j = c.get("/api/bots/BhavuSox/info", headers=h).get_json()
+    assert "Could not read your account from Delta" in j["delta"]["error"]
+
+
+def test_notices_only_while_running_and_in_plain_words():
+    import json as _j
+    _fresh_base()
+    os.makedirs(os.path.join(m.BASE, "state-BhavuSox"))
+    led = {"obls": {}, "net": 0, "alerts": ["unverified orders: 1", "Delta refused a buy"], "mode": "run"}
+    _j.dump(led, open(os.path.join(m.BASE, "state-BhavuSox", "SOXLBUSD.ledger.json"), "w"))
+    c, _, _ = setup()
+    _, h = login(c)
+    assert c.get("/api/bots/BhavuSox/info", headers=h).get_json()["alerts"] == []
+    assert c.get("/api/bots/BhavuSox", headers=h).get_json()["state"]["alerts"] == []
+    c, _, _ = setup(active=lambda n: True)
+    _, h = login(c)
+    a = c.get("/api/bots/BhavuSox/info", headers=h).get_json()["alerts"]
+    assert "could not be matched with the bot's record" in a[0] and a[1] == "Delta refused a buy"
+    assert "1 order on Delta" in a[0]
+    assert "orders on Delta" in m.plain_alert("unverified orders: 3")
+
+
+def test_moves_report_has_the_worst_drop():
+    # path: 10 -> 14 -> 11 (drop 3) -> 20 -> 12 (drop 8) -> 13
+    cs = [(0, 10, 14, 10, 14), (60, 14, 14, 11, 11), (120, 11, 20, 11, 20), (180, 20, 20, 12, 12), (240, 12, 13, 12, 13)]
+    r = m.moves_report(cs, 1.0, 60)
+    assert r["worst_drop"] == 8 and r["drop_from"] == 20 and r["drop_to"] == 12
+    assert m.worst_drop([(0, 5, 6, 5, 6)])["worst_drop"] == 0

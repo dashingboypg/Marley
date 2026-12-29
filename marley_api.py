@@ -19,6 +19,7 @@ Users live in state-api/users.json (scrypt password hashes). Manage them from th
     python marley_api.py invite [--days 7]        # prints a one-time sign-up code
 Serve:  waitress-serve --listen=127.0.0.1:8787 marley_api:app    (Caddy puts HTTPS in front)
 """
+import string
 import datetime, getpass, glob, hashlib, hmac, json, logging, os, re, secrets, subprocess, sys, threading, time
 from typing import Callable, Dict, List, Optional
 
@@ -34,12 +35,13 @@ PROD = "https://api.india.delta.exchange"
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 USER_RE = re.compile(r"^[a-z0-9_.-]{2,30}$")
 SYM_RE = re.compile(r"^[A-Za-z0-9_.:-]{2,30}$")
+MIN_PW = 8
 TOKEN_DAYS = 14
 LOCK_AFTER, LOCK_SECONDS = 5, 15 * 60
 IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 MAX_USERS = int(os.environ.get("MARLEY_MAX_USERS", "15"))
 INVITE_DAYS = 7
-CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"          # no 0/O/1/I
+CODE_CHARS = "".join(c for c in string.ascii_uppercase if c not in "IO") + "23456789"          # no 0/O/1/I
 SECRET_ROWS = {"api_key", "api_secret"}          # never shown, never changed from the app
 
 
@@ -216,6 +218,44 @@ def service_active(name: str) -> bool:
         return False
 
 
+def service_restarting(name: str) -> bool:
+    """True while systemd is waiting to restart a bot that stopped by itself (a crash loop)."""
+    try:
+        r = subprocess.run(["systemctl", "show", f"superbot@{name}", "-p", "ActiveState", "-p", "SubState"],
+                           capture_output=True, text=True, timeout=10)
+        kv = dict(l.split("=", 1) for l in r.stdout.splitlines() if "=" in l)
+        return kv.get("ActiveState") == "activating" or kv.get("SubState") == "auto-restart"
+    except Exception:
+        return False
+
+
+def real_delta_view(api_key: str, api_secret: str, symbol: str) -> dict:
+    """What Delta really holds for this account and symbol: long lots, average entry and open orders (read only)."""
+    from delta_adapter import DeltaClient
+    c = DeltaClient(api_key, api_secret, PROD)
+    pid = int(c.request("GET", f"/v2/products/{symbol}")["result"]["id"])
+    pos = c.request("GET", "/v2/positions", {"product_id": pid})["result"]
+    if isinstance(pos, list):
+        pos = next((r for r in pos if int(r.get("product_id", pid)) == pid), {}) or {}
+    size = int(float(pos.get("size") or 0))
+    lots = size if size > 0 else 0
+    entry = float(pos.get("entry_price") or 0) if lots else 0.0
+    res = c.request("GET", "/v2/orders", {"product_ids": pid, "states": "open,pending", "page_size": 100})["result"]
+    buys = sorted((float(o["limit_price"]) for o in res if o.get("side") == "buy" and o.get("limit_price")), reverse=True)
+    sells = sorted(float(o["limit_price"]) for o in res if o.get("side") == "sell" and o.get("limit_price"))
+    return {"lots": lots, "entry": round(entry, 6), "buys": buys, "sells": sells}
+
+
+def plain_alert(text: str) -> str:
+    """Say in plain words what the bot's short notices mean."""
+    m_ = re.match(r"^unverified orders: (\d+)$", str(text).strip())
+    if m_:
+        n = int(m_.group(1))
+        return (f"{n} order{'s' if n != 1 else ''} on Delta could not be matched with the bot's record yet. "
+                "The bot checks again on its next round.")
+    return str(text)
+
+
 def verify_keys(api_key: str, api_secret: str) -> tuple:
     """Ask Delta something only a valid key from this server's whitelisted IP can read."""
     try:
@@ -351,13 +391,25 @@ def count_buckets(candles, size: float, bucket: int) -> List[list]:
     return out
 
 
+def worst_drop(candles) -> dict:
+    """Biggest fall from a running high along the candle paths: how deep a grid would have been bought."""
+    peak, worst, w_peak, w_low = None, 0.0, None, None
+    for t, o, h, l, c in candles:
+        for p in ([o, l, h, c] if c >= o else [o, h, l, c]):
+            if peak is None or p > peak:
+                peak = p
+            if peak - p > worst:
+                worst, w_peak, w_low = peak - p, peak, p
+    return {"worst_drop": round(worst, 8), "drop_from": w_peak, "drop_to": w_low}
+
+
 def moves_report(candles, size: float, bucket: int) -> dict:
     rows = count_buckets(candles, size, bucket)
     hi = max(c[2] for c in candles)
     lo = min(c[3] for c in candles)
     return {"moves": sum(r[1] for r in rows), "high": hi, "low": lo,
             "range_pct": round(100 * (hi - lo) / lo, 2) if lo else None,
-            "first": candles[0][1], "last": candles[-1][4], "buckets": rows}
+            "first": candles[0][1], "last": candles[-1][4], "buckets": rows, **worst_drop(candles)}
 
 
 # ------------------------------------------------------------------ the app
@@ -365,7 +417,8 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
                price: Callable = public_price, candle_fetcher: Optional[Callable] = None,
                sign_key: Optional[str] = None, verify: Callable = verify_keys,
                symbol_ok: Callable = product_exists, contract: Callable = public_contract,
-               instruments: Callable = public_instruments) -> Flask:
+               instruments: Callable = public_instruments, restarting: Callable = service_restarting,
+               delta_view: Callable = real_delta_view) -> Flask:
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 32 * 1024
     ser = URLSafeTimedSerializer(sign_key or _signing_key(), salt="marley-login")
@@ -423,6 +476,11 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
         if not NAME_RE.match(name or "") or name not in g.user.get("bots", []):
             return None
         return name
+
+    def status_of(name: str) -> str:
+        if active(name):
+            return "running"
+        return "restarting" if restarting(name) else "stopped"
 
     def missing_setup(name: str) -> List[str]:
         """Required rows still empty. A bot that has run before (has a record) is complete by definition."""
@@ -489,8 +547,8 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
             return err("that invite code is not valid (it may have been used or expired)", 400)
         if not re.match(r"^[a-z][a-z0-9_]{2,19}$", user):
             return err("username: 3 to 20 characters, start with a letter, then letters, digits or _")
-        if len(pw) < 12:
-            return err("the password needs at least 12 characters")
+        if len(pw) < MIN_PW:
+            return err(f"the password needs at least {MIN_PW} characters")
         users = load_users()
         if user in users:
             return err("that username is taken")
@@ -536,9 +594,11 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
     # ---- bots
     def bot_row(name):
         d = read_ledger(name)
-        row = {"name": name, "running": active(name), "state": None, "setup_needed": missing_setup(name)}
+        st = status_of(name)
+        row = {"name": name, "running": st != "stopped", "status": st, "state": None, "setup_needed": missing_setup(name)}
         if d:
             n = ledger_numbers(d)
+            n["alerts"] = [plain_alert(a) for a in n["alerts"]] if st != "stopped" else []   # a stopped bot checks nothing
             base = day_base(name, n["net"], n["cycles_done"])
             n["today_net"] = round(n["net"] - base["net"], 4)
             n["today_cycles"] = n["cycles_done"] - base["cycles"]
@@ -561,7 +621,7 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
     @app.get("/api/bots/<name>/info")
     @auth
     def bot_info(name):
-        """Everything the Bot screen needs in one call: settings, lot size, price, open lots, alerts."""
+        """Everything the Bot screen needs in one call: settings, lot size, price, open lots, what Delta really holds."""
         if not owned(name):
             return err("no such bot", 404)
         try:
@@ -577,10 +637,18 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
         if d:
             lots = sorted([round(o["price"], 4), round(o.get("cost") or 0.0, 4)]
                           for o in d.get("obls", {}).values() if not o.get("done"))
-        return jsonify({"name": name, "symbol": sym, "running": active(name), "settings": settings,
+        st = status_of(name)
+        delta = None
+        if sym and low.get("api_key") and low.get("api_secret"):
+            try:
+                delta = delta_view(str(low["api_key"]), str(low["api_secret"]), sym)
+            except Exception as e:
+                code = str(getattr(e, "code", e))
+                delta = {"error": "Could not read your account from Delta (" + code[:60] + ")."}
+        alerts = [plain_alert(a) for a in ((d or {}).get("alerts") or [])[-20:]] if st != "stopped" else []
+        return jsonify({"name": name, "symbol": sym, "running": st != "stopped", "status": st, "settings": settings,
                         "contract_value": contract(sym) if sym else None, "price": price(sym) if sym else None,
-                        "anchor": (d or {}).get("anchor"), "lots": lots,
-                        "alerts": ((d or {}).get("alerts") or [])[-20:],
+                        "anchor": (d or {}).get("anchor"), "lots": lots, "alerts": alerts, "delta": delta,
                         "setup_needed": missing_setup(name),
                         "state": ledger_numbers(d) if d else None})
 
@@ -648,7 +716,7 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
             for k in STOPPED_ONLY & set(new):
                 if cur(k).upper() == new[k].upper() or (k == "Leverage" and cur(k) and float(cur(k)) == float(new[k])):
                     continue
-                if active(name):
+                if status_of(name) != "stopped":
                     bad[k] = "stop the bot first, then change this"
             if "Symbol" in new and "Symbol" not in bad and cur("Symbol").upper() != new["Symbol"]:
                 if read_ledger(name):
@@ -689,8 +757,8 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
         if not check_pw(old, users[g.name]["pw"]):
             note_fail("pw:" + g.name)
             return err("the current password is wrong", 401)
-        if len(new) < 12:
-            return err("the new password needs at least 12 characters")
+        if len(new) < MIN_PW:
+            return err(f"the new password needs at least {MIN_PW} characters")
         users[g.name]["pw"] = hash_pw(new)
         users[g.name]["tv"] = users[g.name].get("tv", 0) + 1          # every phone signs in again
         save_users(users)
@@ -813,7 +881,7 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
             return err("no such bot", 404)
         if str((request.get_json(silent=True) or {}).get("confirm", "")) != name:
             return err("type the account name to confirm")
-        if active(name):
+        if status_of(name) != "stopped":
             return err("stop the bot first (this cancels its orders), then remove the account", 409)
         try:
             sec().delete(name)
@@ -890,8 +958,8 @@ def _cli(argv: List[str]):
                 raise SystemExit(f"bad secret name: {x}")
         return lst
     def ask_pw():
-        p1 = getpass.getpass("New password (12+ characters): ")
-        if len(p1) < 12:
+        p1 = getpass.getpass(f"New password ({MIN_PW}+ characters): ")
+        if len(p1) < MIN_PW:
             raise SystemExit("password too short")
         if p1 != getpass.getpass("Again: "):
             raise SystemExit("passwords do not match")
