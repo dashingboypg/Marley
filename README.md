@@ -1,1 +1,59 @@
-# Marley
+# Marley (Superbot)
+
+A long-only grid bot for Delta Exchange India, run on one EC2 server, plus the login server for the Marley and Me app.
+
+## Update the server (the only routine you need)
+1. On GitHub, upload the changed files (they replace the old ones).
+2. On EC2:
+```
+cd ~/Marley && git pull && bash update.sh
+```
+3. Bots keep running the old code until you restart each one: `bot restart NAME`.
+
+`VERSION` (printed by update.sh) tells you which build is on the server. Never upload keys, `.pem` files or `state-*` folders (`.gitignore` blocks them).
+
+## Commands (`bot NAME` = the AWS secret's name)
+| Command | What it does |
+|---|---|
+| `bot start NAME` | starts; reads your Delta position and the secret, lays the whole grid fresh |
+| `bot stop NAME` | stops and cancels its pending orders (position stays) |
+| `bot restart NAME` | stop + cancel + start: a new grid from your position and current settings |
+| `bot restart NAME --keep-orders` | restart without touching the live orders |
+| `bot preview NAME` | shows the grid it would lay, places nothing |
+| `bot logs NAME` / `bot status NAME` / `bot list` | look at it |
+
+## The secret (AWS Secrets Manager, one per bot)
+Rows (names are not case-sensitive), see the two `*_secret_example.json` files:
+
+| Row | Meaning |
+|---|---|
+| API_Key, API_Secret | Delta keys (trade permission only, server IP whitelisted) |
+| Symbol | e.g. SOXLBUSD |
+| Step | buy levels this far apart |
+| Counter_Step | each lot sells this far above where it was bought (default = Step) |
+| Order_Size | lots per order (default 1) |
+| Max_Position | the most lots it may hold; the only size limit |
+| Leverage | used to show margin needs |
+| Max_Open_Orders | order limit, shared between sells and buys by need |
+| Order_Range_Pct | only orders within this % of the price stay live (default 10, 0 = all) |
+| Compound | true: when profit reaches the price of 1 lot, buy one more lot and sell it above the highest sell |
+| Floor_Price | optional: no buying below this price |
+
+Any other row is ignored, and the bot lists what it ignored in the log.
+
+## How it behaves
+- It follows your real Delta position: every lot you hold gets one sell, one step apart, starting just above the current price (even if the price is below what the lots cost). A lot sold below its cost is booked as a real loss, and with Compound it counts against the profit pot. Lots you add or sell by hand are noticed.
+- A clean start (no live orders) rebuilds the grid from the position and the current secret, so a changed Step takes effect on the next start. Totals (cycles, profit, fees) carry over. Held lots are costed at your average entry price from Delta, for the profit numbers only.
+- A crash or automatic restart with live orders keeps the grid as it was.
+- If Delta refuses buys (for example reduce-only mode around ETF dividends), the bot says so in one line, keeps selling, and tries buys again every 30 seconds.
+
+## Login server (app)
+`marley_api.py` (served by `install_api.sh`: waitress + Caddy, https://marleyandme.in). Logins: `venv/bin/python marley_api.py adduser NAME [--bots A,B]`. Needs the policy in `aws_policy_marley_api.json` on the IAM role.
+
+## Files
+- bot: `superbot_core.py` (the grid engine), `superbot_run.py` (runner, secret reader), `delta_adapter.py` (Delta API), `reinvest.py`
+- tools: `cancel_orders.py`, `count_moves.py`, `moves.py`, `candles.py`, `delta_probe.py`
+- login server for the app: `marley_api.py`, `install_api.sh`, `aws_policy_marley_api.json`
+- server setup: `bot_command.sh`, `update.sh`, `superbot@.service`, `requirements.txt`
+- tests: `test_*.py`, run with `python3 -m pytest -q`
+- examples: `SOXL_secret_example.json`, `SNXX_secret_example.json`

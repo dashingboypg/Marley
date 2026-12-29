@@ -1,0 +1,658 @@
+"""
+Marley API - the server side of the "Marley and Me" app.
+
+The phone never holds exchange keys and never talks to Delta or AWS. It logs in here (HTTPS), and this
+service, running on the same EC2 as the bots, does the rest:
+  * reads each bot's own state files (cycles, profit, lots)
+  * start / stop / restart a bot through the `bot` command, only for bots the user owns
+  * reads and edits the SETTINGS rows of a bot's AWS secret (never the API key or API secret)
+  * lets a user add or remove their own Delta account (API key + secret go straight into AWS)
+  * counts price moves from Delta's public candles (any symbol)
+
+Users live in state-api/users.json (scrypt password hashes). Manage them from the terminal:
+    python marley_api.py adduser deven --bots DevenSNXX
+    python marley_api.py setbots deven DevenSNXX,DevenSox
+    python marley_api.py passwd deven
+    python marley_api.py deluser deven
+    python marley_api.py listusers
+Serve:  waitress-serve --listen=127.0.0.1:8787 marley_api:app    (Caddy puts HTTPS in front)
+"""
+import datetime, getpass, glob, hashlib, hmac, json, logging, os, re, secrets, subprocess, sys, threading, time
+from typing import Callable, Dict, List, Optional
+
+from flask import Flask, jsonify, request, g
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+
+log = logging.getLogger("marley.api")
+BASE = os.path.dirname(os.path.abspath(__file__))
+API_DIR = os.environ.get("MARLEY_API_DIR", os.path.join(BASE, "state-api"))
+BOT_CMD = os.environ.get("MARLEY_BOT_CMD", "/usr/local/bin/bot")
+REGION = os.environ.get("MARLEY_REGION", "ap-south-1")
+PROD = "https://api.india.delta.exchange"
+NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+USER_RE = re.compile(r"^[a-z0-9_.-]{2,30}$")
+SYM_RE = re.compile(r"^[A-Za-z0-9_.:-]{2,30}$")
+TOKEN_DAYS = 14
+LOCK_AFTER, LOCK_SECONDS = 5, 15 * 60
+IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+SECRET_ROWS = {"api_key", "api_secret"}          # never shown, never changed from the app
+
+
+# ------------------------------------------------------------------ users
+def _users_path():
+    return os.path.join(API_DIR, "users.json")
+
+
+def load_users() -> dict:
+    try:
+        return json.load(open(_users_path()))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_users(u: dict):
+    os.makedirs(API_DIR, exist_ok=True)
+    p = _users_path()
+    tmp = p + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(u, f, indent=1)
+    os.replace(tmp, p)
+
+
+def hash_pw(pw: str, salt: Optional[bytes] = None) -> str:
+    salt = salt or secrets.token_bytes(16)
+    h = hashlib.scrypt(pw.encode(), salt=salt, n=2 ** 14, r=8, p=1, dklen=32)
+    return "scrypt$" + salt.hex() + "$" + h.hex()
+
+
+def check_pw(pw: str, stored: str) -> bool:
+    try:
+        _, salt, h = stored.split("$")
+        calc = hashlib.scrypt(pw.encode(), salt=bytes.fromhex(salt), n=2 ** 14, r=8, p=1, dklen=32)
+        return hmac.compare_digest(calc.hex(), h)
+    except Exception:
+        return False
+
+
+def _signing_key() -> str:
+    p = os.path.join(API_DIR, "token.key")
+    os.makedirs(API_DIR, exist_ok=True)
+    if not os.path.exists(p):
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(secrets.token_hex(32))
+    return open(p).read().strip()
+
+
+# ------------------------------------------------------------------ settings rows the app may edit
+def _flt(lo=None, hi=None, allow_blank=False):
+    def f(v):
+        if allow_blank and str(v).strip().lower() in ("", "none", "false", "0"):
+            return ""
+        x = float(v)
+        if (lo is not None and x < lo) or (hi is not None and x > hi):
+            raise ValueError(f"must be between {lo} and {hi}")
+        return str(x).rstrip("0").rstrip(".") if "." in str(x) else str(x)
+    return f
+
+
+def _int(lo, hi):
+    def f(v):
+        x = int(float(v))
+        if x < lo or x > hi:
+            raise ValueError(f"must be between {lo} and {hi}")
+        return str(x)
+    return f
+
+
+def _bool(v):
+    s = str(v).strip().lower()
+    if s in ("true", "1", "yes", "on"):
+        return "true"
+    if s in ("false", "0", "no", "off"):
+        return "false"
+    raise ValueError("must be true or false")
+
+
+EDITABLE = {
+    "Step": _flt(1e-9, 1e6),
+    "Counter_Step": _flt(1e-9, 1e6),
+    "Order_Size": _int(1, 1000),
+    "Max_Position": _int(0, 100000),
+    "Max_Open_Orders": _int(2, 500),
+    "Order_Range_Pct": _flt(0, 100),
+    "Compound": _bool,
+    "Floor_Price": _flt(0, 1e9, allow_blank=True),
+}
+RESET_NEEDED = {"step", "counter_step"}         # old state keeps the old layout after these change
+
+
+# ------------------------------------------------------------------ real backends (replaced in tests)
+class AwsSecrets:
+    def __init__(self, region=REGION):
+        import boto3
+        self.c = boto3.client("secretsmanager", region_name=region)
+
+    def get(self, name: str) -> dict:
+        return json.loads(self.c.get_secret_value(SecretId=name)["SecretString"])
+
+    def put(self, name: str, d: dict):
+        self.c.put_secret_value(SecretId=name, SecretString=json.dumps(d))
+
+    def create(self, name: str, d: dict):
+        self.c.create_secret(Name=name, SecretString=json.dumps(d), Description="Marley and Me bot account")
+
+    def delete(self, name: str):
+        self.c.delete_secret(SecretId=name, RecoveryWindowInDays=7)      # can be restored for 7 days
+
+
+def run_bot(cmd: str, name: str, extra: Optional[List[str]] = None) -> tuple:
+    args = [BOT_CMD, cmd, name] + (extra or [])
+    r = subprocess.run(args, capture_output=True, text=True, timeout=120)
+    return r.returncode, (r.stdout + r.stderr).strip()[-600:]
+
+
+def service_active(name: str) -> bool:
+    try:
+        r = subprocess.run(["systemctl", "is-active", f"superbot@{name}"], capture_output=True, text=True, timeout=10)
+        return r.stdout.strip() == "active"
+    except Exception:
+        return False
+
+
+def verify_keys(api_key: str, api_secret: str) -> tuple:
+    """Ask Delta something only a valid key from this server's whitelisted IP can read."""
+    try:
+        from delta_adapter import DeltaClient, DeltaError
+        DeltaClient(api_key, api_secret, PROD).request("GET", "/v2/wallet/balances")
+        return True, ""
+    except Exception as e:
+        code = str(getattr(e, "code", e))
+        if "ip" in code.lower() and "white" in code.lower():
+            return False, "Delta says this server's IP is not whitelisted for the key. Whitelist 13.201.138.94 on the key."
+        if "invalid" in code.lower() or "signature" in code.lower() or "api_key" in code.lower():
+            return False, "Delta did not accept that key and secret. Check them and try again."
+        return False, "Could not check the key with Delta. Try again in a minute."
+
+
+def product_exists(symbol: str) -> bool:
+    import requests
+    try:
+        j = requests.get(f"{PROD}/v2/products/{symbol}", timeout=8).json()
+        return bool(j.get("success")) and bool(j.get("result"))
+    except Exception:
+        return False
+
+
+def public_price(symbol: str) -> Optional[float]:
+    import requests
+    try:
+        j = requests.get(f"{PROD}/v2/tickers/{symbol}", timeout=8).json()
+        r = j.get("result") or {}
+        return float(r.get("mark_price") or r.get("close"))
+    except Exception:
+        return None
+
+
+# ------------------------------------------------------------------ bot state (read from its own files)
+def state_dir(name: str) -> str:
+    return os.path.join(BASE, f"state-{name}")
+
+
+def read_ledger(name: str) -> Optional[dict]:
+    files = sorted(glob.glob(os.path.join(state_dir(name), "*.ledger.json")))
+    if not files:
+        return None
+    try:
+        d = json.load(open(files[0]))
+    except (OSError, ValueError):
+        return None
+    d["_symbol"] = os.path.basename(files[0]).split(".ledger.json")[0]
+    return d
+
+
+def ledger_numbers(d: dict) -> dict:
+    obls = d.get("obls", {})
+    done = [o for o in obls.values() if o.get("done")]
+    open_ = [o for o in obls.values() if not o.get("done")]
+    return {"symbol": d.get("_symbol"), "held_lots": len(open_), "cycles_done": len(done),
+            "net": round(d.get("net", 0.0), 4), "fees": round(d.get("fees", 0.0), 4),
+            "gross": round(d.get("realised_gross", 0.0), 4), "bonus_lots": d.get("bonus_n", 0),
+            "alerts": d.get("alerts", [])[-3:], "mode": d.get("mode", "run"),
+            "next_sells": sorted(o["price"] for o in open_)[:5]}
+
+
+def today_ist() -> str:
+    return datetime.datetime.now(IST).strftime("%Y-%m-%d")
+
+
+def day_base(name: str, net: float, cycles: int, today: Optional[str] = None) -> dict:
+    """Profit and cycles at the start of today (the first time we saw the bot today)."""
+    today = today or today_ist()
+    p = os.path.join(API_DIR, "days.json")
+    try:
+        d = json.load(open(p))
+    except (OSError, ValueError):
+        d = {}
+    b = d.get(name)
+    if not b or b.get("date") != today:
+        b = {"date": today, "net": net, "cycles": cycles}
+        d[name] = b
+        os.makedirs(API_DIR, exist_ok=True)
+        json.dump(d, open(p + ".tmp", "w"))
+        os.replace(p + ".tmp", p)
+    return b
+
+
+# ------------------------------------------------------------------ move counting (public candles)
+def count_buckets(candles, size: float, bucket: int) -> List[list]:
+    """Moves of `size`, counted along open-low-high-close paths; returns [[bucket_start, count], ...]."""
+    out, pivot, cur, n = [], None, None, 0
+    for t, o, h, l, c in candles:
+        b = t - t % bucket
+        if cur is None:
+            cur = b
+        if b != cur:
+            out.append([cur, n])
+            cur, n = b, 0
+        for p in ([o, l, h, c] if c >= o else [o, h, l, c]):
+            if pivot is None:
+                pivot = p
+                continue
+            while p >= pivot + size:
+                pivot += size; n += 1
+            while p <= pivot - size:
+                pivot -= size; n += 1
+    if cur is not None:
+        out.append([cur, n])
+    return out
+
+
+def moves_report(candles, size: float, bucket: int) -> dict:
+    rows = count_buckets(candles, size, bucket)
+    hi = max(c[2] for c in candles)
+    lo = min(c[3] for c in candles)
+    return {"moves": sum(r[1] for r in rows), "high": hi, "low": lo,
+            "range_pct": round(100 * (hi - lo) / lo, 2) if lo else None,
+            "first": candles[0][1], "last": candles[-1][4], "buckets": rows}
+
+
+# ------------------------------------------------------------------ the app
+def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Callable = service_active,
+               price: Callable = public_price, candle_fetcher: Optional[Callable] = None,
+               sign_key: Optional[str] = None, verify: Callable = verify_keys,
+               symbol_ok: Callable = product_exists) -> Flask:
+    app = Flask(__name__)
+    app.config["MAX_CONTENT_LENGTH"] = 32 * 1024
+    ser = URLSafeTimedSerializer(sign_key or _signing_key(), salt="marley-login")
+    fails: Dict[str, list] = {}                          # key -> [count, locked_until]
+    state = {"sec": secrets_client}
+
+    def sec():
+        if state["sec"] is None:
+            state["sec"] = AwsSecrets()
+        return state["sec"]
+
+    @app.after_request
+    def headers(r):
+        r.headers["Cache-Control"] = "no-store"
+        r.headers["X-Content-Type-Options"] = "nosniff"
+        r.headers["Strict-Transport-Security"] = "max-age=31536000"
+        return r
+
+    def err(msg, code=400):
+        return jsonify({"error": msg}), code
+
+    def lock_key():
+        return request.headers.get("X-Forwarded-For", request.remote_addr or "?").split(",")[0].strip()
+
+    def locked(*keys):
+        now = time.time()
+        return any(fails.get(k, [0, 0])[1] > now for k in keys)
+
+    def note_fail(*keys):
+        for k in keys:
+            c = fails.setdefault(k, [0, 0])
+            c[0] += 1
+            if c[0] >= LOCK_AFTER:
+                c[1], c[0] = time.time() + LOCK_SECONDS, 0
+
+    def auth(fn):
+        def wrapper(*a, **kw):
+            h = request.headers.get("Authorization", "")
+            if not h.startswith("Bearer "):
+                return err("login required", 401)
+            try:
+                data = ser.loads(h[7:], max_age=TOKEN_DAYS * 86400)
+            except (BadSignature, SignatureExpired):
+                return err("login expired, please sign in again", 401)
+            u = load_users().get(data.get("u"))
+            if not u or u.get("tv", 0) != data.get("tv", 0):
+                return err("login expired, please sign in again", 401)
+            g.user, g.name = u, data["u"]
+            return fn(*a, **kw)
+        wrapper.__name__ = fn.__name__
+        return wrapper
+
+    def owned(name: str):
+        if not NAME_RE.match(name or "") or name not in g.user.get("bots", []):
+            return None
+        return name
+
+    # ---- login
+    @app.post("/api/login")
+    def login():
+        b = request.get_json(silent=True) or {}
+        user = str(b.get("username", "")).strip().lower()
+        pw = str(b.get("password", ""))
+        ip = "ip:" + lock_key()
+        if locked(ip, "u:" + user):
+            return err("too many wrong attempts, try again in 15 minutes", 429)
+        u = load_users().get(user)
+        ok = bool(u) and check_pw(pw, u["pw"])
+        if not u:
+            hash_pw(pw)                                  # same time whether or not the user exists
+        if not ok:
+            note_fail(ip, "u:" + user)
+            return err("wrong username or password", 401)
+        fails.pop("u:" + user, None)
+        tok = ser.dumps({"u": user, "tv": u.get("tv", 0)})
+        return jsonify({"token": tok, "username": user, "bots": u.get("bots", [])})
+
+    @app.get("/api/health")
+    def health():
+        return jsonify({"ok": True})
+
+    @app.get("/api/me")
+    @auth
+    def me():
+        return jsonify({"username": g.name, "bots": g.user.get("bots", [])})
+
+    # ---- bots
+    def bot_row(name):
+        d = read_ledger(name)
+        row = {"name": name, "running": active(name), "state": None}
+        if d:
+            n = ledger_numbers(d)
+            base = day_base(name, n["net"], n["cycles_done"])
+            n["today_net"] = round(n["net"] - base["net"], 4)
+            n["today_cycles"] = n["cycles_done"] - base["cycles"]
+            n["price"] = price(n["symbol"]) if n["symbol"] else None
+            row["state"] = n
+        return row
+
+    @app.get("/api/bots")
+    @auth
+    def bots():
+        return jsonify({"bots": [bot_row(n) for n in g.user.get("bots", [])]})
+
+    @app.get("/api/bots/<name>")
+    @auth
+    def bot(name):
+        if not owned(name):
+            return err("no such bot", 404)
+        return jsonify(bot_row(name))
+
+    @app.post("/api/bots/<name>/<action>")
+    @auth
+    def bot_action(name, action):
+        if not owned(name):
+            return err("no such bot", 404)
+        if action not in ("start", "stop", "restart", "stop-keep-orders"):
+            return err("unknown action", 404)
+        b = request.get_json(silent=True) or {}
+        if action in ("stop", "stop-keep-orders") and str(b.get("confirm", "")) != name:
+            return err("type the bot name to confirm", 400)
+        cmd, extra = ("stop", ["--keep-orders"]) if action == "stop-keep-orders" else (action, None)
+        code, out = bot_runner(cmd, name, extra)
+        log.warning("user %s: %s %s -> %s", g.name, action, name, code)
+        if code != 0:
+            return err(f"command failed: {out}", 500)
+        return jsonify({"ok": True, "message": out})
+
+    # ---- settings
+    @app.get("/api/bots/<name>/settings")
+    @auth
+    def get_settings(name):
+        if not owned(name):
+            return err("no such bot", 404)
+        try:
+            d = sec().get(name)
+        except Exception as e:
+            return err(f"cannot read settings: {type(e).__name__}", 502)
+        low = {k.lower(): v for k, v in d.items()}
+        vals = {k: low.get(k.lower(), "") for k in EDITABLE}
+        return jsonify({"settings": vals, "symbol": low.get("symbol", "")})
+
+    @app.put("/api/bots/<name>/settings")
+    @auth
+    def put_settings(name):
+        if not owned(name):
+            return err("no such bot", 404)
+        b = (request.get_json(silent=True) or {}).get("settings")
+        if not isinstance(b, dict) or not b:
+            return err("no settings given")
+        new, bad = {}, {}
+        lookup = {k.lower(): k for k in EDITABLE}
+        for k, v in b.items():
+            canon = lookup.get(str(k).lower())
+            if not canon:
+                bad[k] = "this setting cannot be changed from the app"
+                continue
+            try:
+                new[canon] = EDITABLE[canon](v)
+            except (ValueError, TypeError) as e:
+                bad[k] = str(e) or "invalid value"
+        if bad:
+            return jsonify({"error": "some values were not accepted", "fields": bad}), 400
+        try:
+            d = sec().get(name)
+        except Exception as e:
+            return err(f"cannot read settings: {type(e).__name__}", 502)
+        keymap = {k.lower(): k for k in d}               # keep each row's own spelling
+        changed = []
+        for canon, val in new.items():
+            real = keymap.get(canon.lower(), canon)
+            if real.lower() in SECRET_ROWS:
+                continue
+            if str(d.get(real, "")) != val:
+                d[real] = val
+                changed.append(canon)
+        if changed:
+            try:
+                sec().put(name, d)
+            except Exception as e:
+                return err(f"cannot save settings (AWS permission?): {type(e).__name__}", 502)
+        log.warning("user %s: settings %s changed %s", g.name, name, changed)
+        return jsonify({"ok": True, "changed": changed, "restart_needed": bool(changed),
+                        "reset_needed": any(c.lower() in RESET_NEEDED for c in changed)})
+
+    # ---- password
+    @app.post("/api/password")
+    @auth
+    def change_password():
+        b = request.get_json(silent=True) or {}
+        old, new = str(b.get("old", "")), str(b.get("new", ""))
+        if locked("pw:" + g.name):
+            return err("too many wrong attempts, try again in 15 minutes", 429)
+        users = load_users()
+        if not check_pw(old, users[g.name]["pw"]):
+            note_fail("pw:" + g.name)
+            return err("the current password is wrong", 401)
+        if len(new) < 12:
+            return err("the new password needs at least 12 characters")
+        users[g.name]["pw"] = hash_pw(new)
+        users[g.name]["tv"] = users[g.name].get("tv", 0) + 1          # every phone signs in again
+        save_users(users)
+        return jsonify({"ok": True, "token": ser.dumps({"u": g.name, "tv": users[g.name]["tv"]})})
+
+    # ---- add / remove an account (a Delta API key of the user's own)
+    LABEL_RE = re.compile(r"^[A-Za-z0-9]{1,20}$")
+    MAX_BOTS = 6
+
+    @app.post("/api/accounts")
+    @auth
+    def add_account():
+        b = request.get_json(silent=True) or {}
+        label = str(b.get("label", "")).strip()
+        key, secret = str(b.get("api_key", "")).strip(), str(b.get("api_secret", "")).strip()
+        sym = str(b.get("symbol", "")).strip().upper()
+        if not LABEL_RE.match(label):
+            return err("give the account a short name: letters and digits only")
+        if not (8 <= len(key) <= 200 and 8 <= len(secret) <= 300) or re.search(r"\s", key + secret):
+            return err("the API key and secret look wrong")
+        if not SYM_RE.match(sym):
+            return err("bad symbol")
+        if len(g.user.get("bots", [])) >= MAX_BOTS:
+            return err(f"at most {MAX_BOTS} accounts per login")
+        try:
+            vals = {"Step": _flt(1e-9, 1e6)(b.get("step")), "Max_Position": _int(1, 100000)(b.get("max_position")),
+                    "Leverage": _flt(1, 200)(b.get("leverage")),
+                    "Order_Size": _int(1, 1000)(b.get("order_size", 1)),
+                    "Max_Open_Orders": _int(2, 500)(b.get("max_open_orders", 60))}
+            vals["Counter_Step"] = _flt(1e-9, 1e6)(b.get("counter_step") or vals["Step"])
+        except (ValueError, TypeError):
+            return err("step, max position and leverage must be numbers (step above 0)")
+        name = f"{g.name}-{label}"
+        if name in g.user.get("bots", []):
+            return err("you already have an account with that name")
+        if locked("add:" + g.name):
+            return err("too many failed tries, wait 15 minutes", 429)
+        for mine in g.user.get("bots", []):                 # the same Delta account must not run twice
+            try:
+                d0 = {k.lower(): v for k, v in sec().get(mine).items()}
+            except Exception:
+                continue
+            if str(d0.get("api_key", "")) == key:
+                return err("that API key is already added under another name")
+        if not symbol_ok(sym):
+            return err("Delta has no instrument with that symbol")
+        ok, why = verify(key, secret)
+        if not ok:
+            note_fail("add:" + g.name)
+            return err(why, 400)
+        d = {"API_Key": key, "API_Secret": secret, "Symbol": sym, **vals}
+        try:
+            sec().create(name, d)
+        except Exception as e:
+            return err(f"could not save the account: {type(e).__name__}", 502)
+        users = load_users()
+        users[g.name].setdefault("bots", []).append(name)
+        save_users(users)
+        log.warning("user %s: added account %s (%s)", g.name, name, sym)
+        return jsonify({"ok": True, "name": name, "note": "Account saved. Start it from the Home screen when you are ready."}), 201
+
+    @app.delete("/api/accounts/<name>")
+    @auth
+    def remove_account(name):
+        if not owned(name):
+            return err("no such bot", 404)
+        if str((request.get_json(silent=True) or {}).get("confirm", "")) != name:
+            return err("type the account name to confirm")
+        if active(name):
+            return err("stop the bot first (this cancels its orders), then remove the account", 409)
+        try:
+            sec().delete(name)
+        except Exception as e:
+            return err(f"could not remove the secret: {type(e).__name__}", 502)
+        users = load_users()
+        users[g.name]["bots"] = [x for x in users[g.name].get("bots", []) if x != name]
+        save_users(users)
+        log.warning("user %s: removed account %s", g.name, name)
+        return jsonify({"ok": True})
+
+    # ---- public-candle analysis
+    @app.get("/api/moves")
+    @auth
+    def moves():
+        sym = request.args.get("symbol", "").upper()
+        if not SYM_RE.match(sym):
+            return err("bad symbol")
+        try:
+            size = float(request.args.get("size", "1"))
+            days = float(request.args.get("days", "7"))
+            per = request.args.get("per", "day")
+        except ValueError:
+            return err("size and days must be numbers")
+        if not (size > 0) or not (0 < days <= 30):
+            return err("size must be above 0 and days between 0 and 30")
+        bucket = {"1m": 60, "15m": 900, "hour": 3600, "day": 86400}.get(per)
+        if not bucket:
+            return err("per must be 1m, 15m, hour or day")
+        end = int(time.time())
+        try:
+            if candle_fetcher:
+                cs = candle_fetcher(sym, "1m", end - int(days * 86400), end)
+            else:
+                from candles import fetch_candles
+                cs = fetch_candles(sym, "1m", end - int(days * 86400), end,
+                                   cache_dir=os.path.join(API_DIR, "candles"))
+        except Exception as e:
+            return err(f"could not get candles: {type(e).__name__}", 502)
+        if not cs:
+            return err("no candles for that symbol", 404)
+        rep = moves_report(cs, size, bucket)
+        rep.update({"symbol": sym, "size": size, "days": days, "per": per})
+        return jsonify(rep)
+
+    return app
+
+
+# ------------------------------------------------------------------ command line (users)
+def _cli(argv: List[str]):
+    if len(argv) < 2:
+        print(__doc__)
+        return 1
+    cmd, users = argv[1], load_users()
+    if cmd == "listusers":
+        for k, v in sorted(users.items()):
+            print(f"{k}: {', '.join(v.get('bots', [])) or '(no bots)'}")
+        return 0
+    if len(argv) < 3 or not USER_RE.match(argv[2].lower()):
+        print("give a user name: letters, digits, _ . - (2 to 30 characters)")
+        return 1
+    name = argv[2].lower()
+    def bots_from(s):
+        lst = [x.strip() for x in s.split(",") if x.strip()]
+        for x in lst:
+            if not NAME_RE.match(x):
+                raise SystemExit(f"bad secret name: {x}")
+        return lst
+    def ask_pw():
+        p1 = getpass.getpass("New password (12+ characters): ")
+        if len(p1) < 12:
+            raise SystemExit("password too short")
+        if p1 != getpass.getpass("Again: "):
+            raise SystemExit("passwords do not match")
+        return p1
+    if cmd == "adduser":
+        if name in users:
+            raise SystemExit("user exists; use passwd or setbots")
+        bots = []
+        if "--bots" in argv:
+            bots = bots_from(argv[argv.index("--bots") + 1])
+        users[name] = {"pw": hash_pw(ask_pw()), "bots": bots, "tv": 0}
+    elif cmd == "setbots":
+        if name not in users:
+            raise SystemExit("no such user")
+        users[name]["bots"] = bots_from(argv[3])
+    elif cmd == "passwd":
+        if name not in users:
+            raise SystemExit("no such user")
+        users[name]["pw"] = hash_pw(ask_pw())
+        users[name]["tv"] = users[name].get("tv", 0) + 1       # signs out every phone
+    elif cmd == "deluser":
+        users.pop(name, None)
+    else:
+        print(__doc__)
+        return 1
+    save_users(users)
+    print("done")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(_cli(sys.argv))
+else:
+    app = create_app() if os.environ.get("MARLEY_API_NO_APP") != "1" else None

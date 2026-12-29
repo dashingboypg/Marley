@@ -1,0 +1,13 @@
+[Unit]
+Description=Superbot %i
+After=network-online.target
+
+[Service]
+User=ec2-user
+WorkingDirectory=/home/ec2-user/Marley
+ExecStart=/home/ec2-user/Marley/venv/bin/python superbot_run.py --secret %i --live
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
