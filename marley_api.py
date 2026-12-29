@@ -185,6 +185,16 @@ def product_exists(symbol: str) -> bool:
         return False
 
 
+def public_contract(symbol: str) -> Optional[float]:
+    """Size of one lot in the underlying (0.1 for SOXLBUSD), from Delta's public product data."""
+    import requests
+    try:
+        j = requests.get(f"{PROD}/v2/products/{symbol}", timeout=8).json()
+        return float((j.get("result") or {}).get("contract_value"))
+    except Exception:
+        return None
+
+
 def public_price(symbol: str) -> Optional[float]:
     import requests
     try:
@@ -282,7 +292,7 @@ def moves_report(candles, size: float, bucket: int) -> dict:
 def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Callable = service_active,
                price: Callable = public_price, candle_fetcher: Optional[Callable] = None,
                sign_key: Optional[str] = None, verify: Callable = verify_keys,
-               symbol_ok: Callable = product_exists) -> Flask:
+               symbol_ok: Callable = product_exists, contract: Callable = public_contract) -> Flask:
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 32 * 1024
     ser = URLSafeTimedSerializer(sign_key or _signing_key(), salt="marley-login")
@@ -393,6 +403,30 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
         if not owned(name):
             return err("no such bot", 404)
         return jsonify(bot_row(name))
+
+    @app.get("/api/bots/<name>/info")
+    @auth
+    def bot_info(name):
+        """Everything the Bot screen needs in one call: settings, lot size, price, open lots, alerts."""
+        if not owned(name):
+            return err("no such bot", 404)
+        try:
+            low = {k.lower(): v for k, v in sec().get(name).items()}
+        except Exception as e:
+            return err(f"cannot read settings: {type(e).__name__}", 502)
+        d = read_ledger(name)
+        sym = str(low.get("symbol") or (d or {}).get("_symbol") or "").upper()
+        settings = {k: low.get(k.lower(), "") for k in EDITABLE}
+        settings["Leverage"] = low.get("leverage", "1")
+        lots = []
+        if d:
+            lots = sorted([round(o["price"], 4), round(o.get("cost") or 0.0, 4)]
+                          for o in d.get("obls", {}).values() if not o.get("done"))
+        return jsonify({"name": name, "symbol": sym, "running": active(name), "settings": settings,
+                        "contract_value": contract(sym) if sym else None, "price": price(sym) if sym else None,
+                        "anchor": (d or {}).get("anchor"), "lots": lots,
+                        "alerts": ((d or {}).get("alerts") or [])[-20:],
+                        "state": ledger_numbers(d) if d else None})
 
     @app.post("/api/bots/<name>/<action>")
     @auth

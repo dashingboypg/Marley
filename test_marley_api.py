@@ -38,7 +38,7 @@ def setup(tmp_bots=("BhavuSox",), verify=None, active=lambda n: False):
     sec = FakeSecrets()
     app = m.create_app(secrets_client=sec, bot_runner=lambda c, n, e=None: (calls.append((c, n, e)) or (0, "ok")),
                        active=active, price=lambda s: 35.6, sign_key="test-key",
-                       verify=verify or (lambda k, s: (True, "")), symbol_ok=lambda s: s != "NOPE")
+                       verify=verify or (lambda k, s: (True, "")), symbol_ok=lambda s: s != "NOPE", contract=lambda s: 0.1)
     return app.test_client(), sec, calls
 
 
@@ -240,3 +240,27 @@ def test_change_password():
     assert c.get("/api/me", headers=h).status_code == 401                          # old token is dead
     assert c.get("/api/me", headers={"Authorization": "Bearer " + r.get_json()["token"]}).status_code == 200
     assert login(c, "bhavu", "a brand new long password")[0].status_code == 200
+
+
+def test_bot_info_has_what_the_bot_screen_needs_and_no_keys():
+    import tempfile, os, json as _j
+    c, sec, _ = setup(active=lambda n: True)
+    _, h = login(c)
+    sec.d["BhavuSox"].update({"Leverage": "4.5", "Step": "1", "Max_Position": "100"})
+    d = tempfile.mkdtemp()
+    m.BASE = d
+    os.makedirs(os.path.join(d, "state-BhavuSox"))
+    led = {"obls": {"a": {"done": True, "price": 39.3, "cost": 38.3}, "b": {"done": False, "price": 41.3, "cost": 38.31},
+                    "c": {"done": False, "price": 40.3, "cost": 38.31}},
+           "net": 1.5, "fees": 0.02, "realised_gross": 1.52, "mode": "run",
+           "alerts": ["a1", "a2"], "bonus_n": 0, "anchor": 39.4}
+    _j.dump(led, open(os.path.join(d, "state-BhavuSox", "SOXLBUSD.ledger.json"), "w"))
+    r = c.get("/api/bots/BhavuSox/info", headers=h)
+    assert r.status_code == 200
+    j = r.get_json()
+    assert j["symbol"] == "SOXLBUSD" and j["contract_value"] == 0.1 and j["price"] == 35.6
+    assert j["lots"] == [[40.3, 38.31], [41.3, 38.31]] and j["alerts"] == ["a1", "a2"] and j["anchor"] == 39.4
+    assert j["settings"]["Leverage"] == "4.5" and j["settings"]["Max_Position"] == "100"
+    assert j["state"]["cycles_done"] == 1 and j["running"] is True
+    assert "API_Key" not in _j.dumps(j) and "api_key" not in _j.dumps(j).lower()
+    assert c.get("/api/bots/SKSNXX/info", headers=h).status_code == 404       # not his bot

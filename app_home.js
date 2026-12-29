@@ -1,0 +1,51 @@
+import React from 'react';
+import { View, ScrollView, Pressable, RefreshControl } from 'react-native';
+import { C, PAD } from './theme';
+import { h, Card, Row, Label, Big, T, Btn, Dot, Msg, Gap } from './ui';
+import { money, signed, px } from './logic';
+
+function BotCard({ row, busy, onOpen, act }) {
+  const st = row.state;
+  const upColor = st && st.today_net < 0 ? C.red : C.green;
+  return h(Card, null,
+    h(Pressable, { onPress: () => onOpen(row.name) },
+      h(Row, { style: { justifyContent: 'space-between' } },
+        h(Row, null, h(Dot, { on: row.running }), h(T, { bold: true, size: 17 }, row.name)),
+        h(T, { color: C.dim }, st ? st.symbol : '')),
+      h(Gap, { n: 10 }),
+      st ? h(View, null,
+        h(Row, { style: { justifyContent: 'space-between' } },
+          h(View, null, h(Label, null, 'Today'), h(Big, { color: upColor, style: { fontSize: 24 } }, signed(st.today_net))),
+          h(View, { style: { alignItems: 'flex-end' } }, h(Label, null, 'Price'), h(T, { bold: true, size: 20 }, st.price ? px(st.price) : '-'))),
+        h(Gap, { n: 10 }),
+        h(Row, { style: { justifyContent: 'space-between' } },
+          h(View, null, h(Label, null, 'Held'), h(T, { bold: true }, `${st.held_lots} lots`)),
+          h(View, null, h(Label, null, 'Cycles'), h(T, { bold: true }, `${st.cycles_done}  (+${st.today_cycles} today)`)),
+          h(View, null, h(Label, null, 'Net'), h(T, { bold: true, color: st.net < 0 ? C.red : C.text }, signed(st.net)))),
+        st.alerts && st.alerts.length ? h(View, { style: { marginTop: 10 } }, h(Msg, null, st.alerts[st.alerts.length - 1])) : null)
+        : h(T, { color: C.dim }, row.running ? 'Starting... the first numbers appear after the bot has run once.' : 'Not started yet.')),
+    h(Gap, { n: 12 }),
+    h(Row, null,
+      row.running
+        ? h(Btn, { title: busy ? '...' : 'Stop', kind: 'ghost', onPress: () => act(row.name, 'stop'), disabled: busy, style: { flex: 1 } })
+        : h(Btn, { title: busy ? '...' : 'Start', kind: 'good', onPress: () => act(row.name, 'start'), disabled: busy, style: { flex: 1 } }),
+      h(Gap, { n: 8 }),
+      h(Btn, { title: 'Open', kind: 'ghost', onPress: () => onOpen(row.name), style: { flex: 1 } })));
+}
+
+export default function Home({ bots, error, loading, onRefresh, onOpen, act, busy }) {
+  const total = bots.reduce((s, b) => s + (b.state ? b.state.today_net : 0), 0);
+  const running = bots.filter((b) => b.running).length;
+  return h(ScrollView, {
+    style: { flex: 1 }, contentContainerStyle: { padding: PAD },
+    refreshControl: h(RefreshControl, { refreshing: loading, onRefresh, tintColor: C.sky }),
+  },
+    h(Label, null, 'Profit today'),
+    h(Big, { color: total < 0 ? C.red : C.green, style: { fontSize: 34 } }, signed(total)),
+    h(T, { color: C.dim, style: { marginBottom: 14 } }, `${running} of ${bots.length} bots running`),
+    h(Msg, { kind: 'error' }, error),
+    bots.length === 0 && !loading
+      ? h(Card, null, h(T, null, 'No accounts yet.'), h(T, { color: C.dim }, 'Open the Account tab and add your Delta account.'))
+      : null,
+    bots.map((b) => h(BotCard, { key: b.name, row: b, busy: !!busy[b.name], onOpen, act })));
+}
