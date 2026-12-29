@@ -1,5 +1,5 @@
 export const BASE = 'https://marleyandme.in';
-export const memo = { contract: {} };      // lot sizes seen on the Bot screen, reused by Analyze
+export const memo = { contract: {}, instruments: null };      // lot sizes seen on the Bot screen, reused by Analyze
 
 let token = null;
 let onAuthFail = null;
@@ -41,6 +41,11 @@ const enc = encodeURIComponent;
 export const api = {
   login: (username, password) => call('POST', '/api/login', { username, password }),
   me: () => call('GET', '/api/me'),
+  signup: (code, username, password) => call('POST', '/api/signup', { code, username, password }),
+  makeInvite: () => call('POST', '/api/invites', {}),
+  invites: () => call('GET', '/api/invites'),
+  instruments: () => call('GET', '/api/instruments'),
+  addKeys: (label, api_key, api_secret) => call('POST', '/api/accounts/keys', { label, api_key, api_secret }),
   bots: () => call('GET', '/api/bots'),
   info: (name) => call('GET', `/api/bots/${enc(name)}/info`),
   start: (name) => call('POST', `/api/bots/${enc(name)}/start`, {}),

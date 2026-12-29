@@ -48,7 +48,7 @@ Any other row is ignored, and the bot lists what it ignored in the log.
 - If Delta refuses buys (for example reduce-only mode around ETF dividends), the bot says so in one line, keeps selling, and tries buys again every 30 seconds.
 
 ## Login server (app)
-`marley_api.py` (served by `install_api.sh`: waitress + Caddy, https://marleyandme.in). Logins: `venv/bin/python marley_api.py adduser NAME [--bots A,B]`. Needs the policy in `aws_policy_marley_api.json` on the IAM role.
+`marley_api.py` (served by `install_api.sh`: waitress + Caddy, https://marleyandme.in). Logins: `venv/bin/python marley_api.py adduser NAME [--bots A,B]`. Friends can sign up themselves with a one-time invite code: make yourself admin once (`marley_api.py setadmin NAME`), then make codes in the app (Account tab) or with `marley_api.py invite`. A new user adds their own Delta keys in the app, then picks the instrument and settings on the Bot screen. Up to 15 users (`MARLEY_MAX_USERS`). Needs the policy in `aws_policy_marley_api.json` on the IAM role.
 
 ## Files
 - bot: `superbot_core.py` (the grid engine), `superbot_run.py` (runner, secret reader), `delta_adapter.py` (Delta API), `reinvest.py`

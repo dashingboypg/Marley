@@ -3,13 +3,20 @@ import { View, ScrollView, RefreshControl, Alert } from 'react-native';
 import { C, PAD } from './theme';
 import { h, Card, Row, Label, Big, T, Btn, Chip, Field, Msg, Gap, Dot, Progress, Spin } from './ui';
 import { api, memo } from './api';
+import InstrumentPicker from './picker';
 import { num, money, signed, px, cycleNet, freeLots, ladderTable, buyLevels, risk } from './logic';
 
 const FIELDS = [
-  ['Step', 'Buy step'], ['Counter_Step', 'Sell step (counter step)'], ['Order_Size', 'Order size (lots)'],
-  ['Max_Position', 'Max position (lots)'], ['Max_Open_Orders', 'Max open orders'],
-  ['Order_Range_Pct', 'Order range % (0 = all)'], ['Floor_Price', 'Floor price (blank = none)'],
+  ['Step', 'Buy step (price gap between lots)', 'Each lot is bought this far below the last one.'],
+  ['Counter_Step', 'Sell step (blank = same as buy step)', 'Each lot sells this far above where it was bought.'],
+  ['Order_Size', 'Order size (lots per level)', 'How many lots are bought at each level.'],
+  ['Max_Position', 'Max position (lots)', 'The most lots the bot may hold. This is the only size limit.'],
+  ['Leverage', 'Leverage', 'Used here to show margin needs. Set the same leverage on Delta.'],
+  ['Max_Open_Orders', 'Max open orders', 'Delta allows only so many open orders at once.'],
+  ['Order_Range_Pct', 'Order range % (0 = all)', 'Only orders within this % of the price stay on Delta.'],
+  ['Floor_Price', 'Floor price (blank = none)', 'The bot never buys below this price.'],
 ];
+const SETUP_KEYS = ['Symbol', 'Step', 'Max_Position', 'Leverage'];
 
 function Stat({ label, value, color }) {
   return h(View, { style: { flex: 1 } }, h(Label, null, label), h(T, { bold: true, color }, value));
@@ -44,18 +51,24 @@ export default function Bot({ names, selected, setSelected, row, act, busy, refr
 
   const set = (k, v) => { dirty.current = true; setForm({ ...form, [k]: v }); };
 
-  async function save() {
+  async function save(setup) {
     const changed = {};
-    for (const k of Object.keys(info.settings)) {
-      if (k === 'Leverage') continue;
-      if (String(form[k] ?? '') !== String(info.settings[k] ?? '')) changed[k] = form[k] ?? '';
+    if (setup) {
+      for (const k of SETUP_KEYS) changed[k] = String(form[k] ?? '').trim();
+    } else {
+      for (const k of Object.keys(info.settings)) {
+        if (String(form[k] ?? '') !== String(info.settings[k] ?? '')) changed[k] = form[k] ?? '';
+      }
+      if (!Object.keys(changed).length) { setSaveMsg({ kind: 'info', text: 'Nothing changed.' }); return; }
     }
-    if (!Object.keys(changed).length) { setSaveMsg({ kind: 'info', text: 'Nothing changed.' }); return; }
     setSaving(true); setSaveMsg(null);
     try {
       const r = await api.saveSettings(name, changed);
       dirty.current = false;
-      setSaveMsg({ kind: 'ok', text: 'Saved: ' + r.changed.join(', ') + '. It takes effect when you Restart the bot. Restart cancels its orders and lays the grid again at the new settings.' });
+      setSaveMsg(setup
+        ? { kind: 'ok', text: 'Setup saved. Press Start when you are ready.' }
+        : { kind: 'ok', text: r.changed.length ? 'Saved: ' + r.changed.join(', ') + '. ' + (running ? 'It takes effect when you Restart the bot. Restart cancels its orders and lays the grid again at the new settings.' : 'It takes effect when you Start the bot.') : 'Nothing changed.' });
+      refreshBots();
       load();
     } catch (e) {
       const f = e.fields ? ' ' + Object.entries(e.fields).map(([k, v]) => `${k}: ${v}`).join('; ') : '';
@@ -77,6 +90,8 @@ export default function Bot({ names, selected, setSelected, row, act, busy, refr
   const buys = ready && step ? buyLevels(price, info.anchor, step, 5) : [];
   const ladder = ready && cstep ? ladderTable(info.lots, price, cstep, contract, 6, 6) : [];
   const running = info ? info.running : row && row.running;
+  const setupNeeded = (info && info.setup_needed) || [];
+  const hasRecord = !!(info && info.state);
 
   return h(ScrollView, {
     style: { flex: 1 }, contentContainerStyle: { padding: PAD }, keyboardShouldPersistTaps: 'handled',
@@ -105,9 +120,19 @@ export default function Bot({ names, selected, setSelected, row, act, busy, refr
         h(Row, null,
           running
             ? h(Btn, { title: 'Stop', kind: 'ghost', onPress: () => act(name, 'stop').then(load), disabled: !!busy[name], style: { flex: 1 } })
-            : h(Btn, { title: 'Start', kind: 'good', onPress: () => act(name, 'start').then(load), disabled: !!busy[name], style: { flex: 1 } }),
+            : h(Btn, { title: setupNeeded.length ? 'Finish setup first' : 'Start', kind: 'good', onPress: () => act(name, 'start').then(load), disabled: !!busy[name] || setupNeeded.length > 0, style: { flex: 1 } }),
           h(Gap, { n: 8 }),
-          h(Btn, { title: 'Restart', kind: 'ghost', onPress: () => act(name, 'restart').then(load), disabled: !!busy[name], style: { flex: 1 } }))),
+          h(Btn, { title: 'Restart', kind: 'ghost', onPress: () => act(name, 'restart').then(load), disabled: !!busy[name] || setupNeeded.length > 0, style: { flex: 1 } }))),
+
+      setupNeeded.length ? h(Card, { style: { borderColor: C.amber } },
+        h(Label, { style: { color: C.amber } }, 'Finish setup'),
+        h(T, { color: C.dim, size: 13, style: { marginVertical: 6 } }, 'Your keys are saved. Choose the instrument and the main settings, then press Start. You can change any of them later.'),
+        h(InstrumentPicker, { label: 'Instrument', value: form.Symbol, onChange: (v) => set('Symbol', v) }),
+        h(Field, { label: 'Step (price gap between lots)', value: form.Step, onChangeText: (v) => set('Step', v), keyboard: 'decimal-pad' }),
+        h(Field, { label: 'Max position (lots)', value: form.Max_Position, onChangeText: (v) => set('Max_Position', v), keyboard: 'numeric' }),
+        h(Field, { label: 'Leverage', value: form.Leverage, onChangeText: (v) => set('Leverage', v), keyboard: 'numeric' }),
+        saveMsg ? h(Msg, { kind: saveMsg.kind }, saveMsg.text) : null,
+        h(Btn, { title: saving ? 'Saving...' : 'Save setup', onPress: () => save(true), disabled: saving })) : null,
 
       info.alerts && info.alerts.length ? h(Card, null,
         h(Label, null, 'Latest notice'), h(Gap, { n: 4 }), h(T, null, info.alerts[info.alerts.length - 1])) : null,
@@ -166,17 +191,27 @@ export default function Bot({ names, selected, setSelected, row, act, busy, refr
           h(T, { style: { width: 90, textAlign: 'right' }, color: r.total < 0 ? C.red : C.green }, signed(r.total))))) : null,
 
       // ---- settings
-      h(Card, null,
+      !setupNeeded.length ? h(Card, null,
         h(Label, null, 'Settings'),
         h(T, { color: C.dim, size: 12, style: { marginVertical: 6 } }, 'Your API keys are never shown or changed here.'),
-        FIELDS.map(([k, lab]) => h(Field, { key: k, label: lab, value: form[k], onChangeText: (v) => set(k, v), keyboard: 'decimal-pad' })),
+        h(InstrumentPicker, {
+          label: 'Instrument', value: form.Symbol, onChange: (v) => set('Symbol', v),
+          disabled: running || hasRecord,
+          note: running ? 'Stop the bot to change this.' : hasRecord ? 'This account has a trading record for this instrument. To trade another one, add it as a new account.' : null,
+        }),
+        FIELDS.map(([k, lab, help]) => {
+          const locked = running && k === 'Leverage';
+          return h(View, { key: k, style: locked ? { opacity: 0.5 } : null },
+            h(Field, { label: lab, value: form[k], onChangeText: (v) => { if (!locked) set(k, v); }, keyboard: 'decimal-pad' }),
+            h(T, { color: C.dim, size: 12, style: { marginTop: -6, marginBottom: 10 } }, locked ? 'Stop the bot to change this.' : help));
+        }),
         h(Label, { style: { marginBottom: 6 } }, 'Compound (profit buys extra lots)'),
         h(Row, null,
           h(Chip, { title: 'On', on: String(form.Compound).toLowerCase() === 'true', onPress: () => set('Compound', 'true') }),
           h(Chip, { title: 'Off', on: String(form.Compound).toLowerCase() !== 'true', onPress: () => set('Compound', 'false') })),
         saveMsg ? h(Msg, { kind: saveMsg.kind }, saveMsg.text) : null,
-        h(Btn, { title: saving ? 'Saving...' : 'Save settings', onPress: save, disabled: saving }),
-        saveMsg && saveMsg.kind === 'ok' ? h(View, null, h(Gap, { n: 8 }), h(Btn, { title: 'Restart now with the new settings', kind: 'good', onPress: () => act(name, 'restart').then(load), disabled: !!busy[name] })) : null),
+        h(Btn, { title: saving ? 'Saving...' : 'Save settings', onPress: () => save(false), disabled: saving }),
+        saveMsg && saveMsg.kind === 'ok' && running ? h(View, null, h(Gap, { n: 8 }), h(Btn, { title: 'Restart now with the new settings', kind: 'good', onPress: () => act(name, 'restart').then(load), disabled: !!busy[name] })) : null) : null,
 
       // ---- more
       h(Card, null,

@@ -23,12 +23,16 @@ function BotCard({ row, busy, onOpen, act }) {
           h(View, null, h(Label, null, 'Cycles'), h(T, { bold: true }, `${st.cycles_done}  (+${st.today_cycles} today)`)),
           h(View, null, h(Label, null, 'Net'), h(T, { bold: true, color: st.net < 0 ? C.red : C.text }, signed(st.net)))),
         st.alerts && st.alerts.length ? h(View, { style: { marginTop: 10 } }, h(Msg, null, st.alerts[st.alerts.length - 1])) : null)
-        : h(T, { color: C.dim }, row.running ? 'Starting... the first numbers appear after the bot has run once.' : 'Not started yet.')),
+        : h(T, { color: row.setup_needed && row.setup_needed.length ? C.amber : C.dim },
+          row.setup_needed && row.setup_needed.length ? 'Keys saved. Choose the instrument and settings to finish setup.'
+            : row.running ? 'Starting... the first numbers appear after the bot has run once.' : 'Not started yet.')),
     h(Gap, { n: 12 }),
     h(Row, null,
       row.running
         ? h(Btn, { title: busy ? '...' : 'Stop', kind: 'ghost', onPress: () => act(row.name, 'stop'), disabled: busy, style: { flex: 1 } })
-        : h(Btn, { title: busy ? '...' : 'Start', kind: 'good', onPress: () => act(row.name, 'start'), disabled: busy, style: { flex: 1 } }),
+        : row.setup_needed && row.setup_needed.length
+          ? h(Btn, { title: 'Finish setup', kind: 'primary', onPress: () => onOpen(row.name), style: { flex: 1 } })
+          : h(Btn, { title: busy ? '...' : 'Start', kind: 'good', onPress: () => act(row.name, 'start'), disabled: busy, style: { flex: 1 } }),
       h(Gap, { n: 8 }),
       h(Btn, { title: 'Open', kind: 'ghost', onPress: () => onOpen(row.name), style: { flex: 1 } })));
 }

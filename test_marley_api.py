@@ -32,6 +32,10 @@ class FakeSecrets:
 
 
 def setup(tmp_bots=("BhavuSox",), verify=None, active=lambda n: False):
+    try:
+        os.remove(m._invites_path())
+    except OSError:
+        pass
     m.save_users({"bhavu": {"pw": m.hash_pw("correct horse battery"), "bots": list(tmp_bots), "tv": 0},
                   "me": {"pw": m.hash_pw("another long password"), "bots": ["SKSNXX"], "tv": 0}})
     calls = []
@@ -101,7 +105,7 @@ def test_settings_never_show_or_touch_keys():
     body = json.dumps(r.get_json())
     assert "KEY123" not in body and "SEC456" not in body and r.get_json()["settings"]["Step"] == "1"
     assert r.get_json()["settings"]["Counter_Step"] == "1"                 # found despite lower-case row
-    for bad in ({"API_Key": "x"}, {"api_secret": "x"}, {"Symbol": "ETHUSD"}):
+    for bad in ({"API_Key": "x"}, {"api_secret": "x"}):
         r = c.put("/api/bots/BhavuSox/settings", headers=h, json={"settings": bad})
         assert r.status_code == 400
     assert sec.puts == [] and sec.d["BhavuSox"]["API_Key"] == "KEY123"
@@ -264,3 +268,187 @@ def test_bot_info_has_what_the_bot_screen_needs_and_no_keys():
     assert j["state"]["cycles_done"] == 1 and j["running"] is True
     assert "API_Key" not in _j.dumps(j) and "api_key" not in _j.dumps(j).lower()
     assert c.get("/api/bots/SKSNXX/info", headers=h).status_code == 404       # not his bot
+
+
+# ------------------------------------------------------------------ build 1: invites, sign-up, two-step setup
+def _fresh_base():
+    import tempfile
+    m.BASE = tempfile.mkdtemp()
+
+
+def _admin(c):
+    u = m.load_users(); u["bhavu"]["admin"] = True; m.save_users(u)
+    return login(c)[1]
+
+
+def test_only_admin_makes_invites_and_codes_are_stored_hashed():
+    c, _, _ = setup()
+    _, h = login(c)
+    assert c.post("/api/invites", headers=h, json={}).status_code == 403
+    assert c.get("/api/me", headers=h).get_json()["admin"] is False
+    h = _admin(c)
+    r = c.post("/api/invites", headers=h, json={})
+    assert r.status_code == 201
+    code = r.get_json()["code"]
+    assert len(code) == 11 and code[5] == "-"
+    raw = open(m._invites_path()).read()
+    assert code not in raw and code.replace("-", "") not in raw          # only the hash is kept
+    assert c.get("/api/invites", headers=h).get_json()["invites"][0]["state"] == "open"
+    assert c.get("/api/me", headers=h).get_json()["admin"] is True
+
+
+def test_signup_with_invite_works_once():
+    c, _, _ = setup()
+    h = _admin(c)
+    code = c.post("/api/invites", headers=h, json={}).get_json()["code"]
+    r = c.post("/api/signup", json={"code": code.lower(), "username": "Deven", "password": "a long enough password"})
+    assert r.status_code == 201
+    j = r.get_json()
+    assert j["username"] == "deven" and j["bots"] == [] and j["admin"] is False
+    h2 = {"Authorization": "Bearer " + j["token"]}
+    assert c.get("/api/me", headers=h2).status_code == 200
+    assert c.post("/api/login", json={"username": "deven", "password": "a long enough password"}).status_code == 200
+    # the same code cannot be used again
+    r = c.post("/api/signup", json={"code": code, "username": "second", "password": "a long enough password"})
+    assert r.status_code == 400 and "invite" in r.get_json()["error"]
+    assert c.get("/api/invites", headers=h).get_json()["invites"][0]["used_by"] == "deven"
+
+
+def test_signup_rejects_bad_input_expired_and_taken():
+    c, _, _ = setup()
+    h = _admin(c)
+    code = c.post("/api/invites", headers=h, json={}).get_json()["code"]
+    pw = "a long enough password"
+    assert c.post("/api/signup", json={"code": code, "username": "bhavu", "password": pw}).status_code == 400   # taken
+    assert c.post("/api/signup", json={"code": code, "username": "x", "password": pw}).status_code == 400       # too short
+    assert c.post("/api/signup", json={"code": code, "username": "ok_name", "password": "short"}).status_code == 400
+    assert c.post("/api/signup", json={"code": code, "username": "9lives", "password": pw}).status_code == 400   # must start with a letter
+    inv = m.load_invites()
+    for rec in inv.values():
+        rec["expires"] = time.time() - 5
+    m.save_invites(inv)
+    r = c.post("/api/signup", json={"code": code, "username": "late", "password": pw})
+    assert r.status_code == 400 and "expired" in r.get_json()["error"]
+    assert "late" not in m.load_users()
+
+
+def test_signup_guessing_is_locked_out_and_server_can_be_full():
+    c, _, _ = setup()
+    for _ in range(5):
+        assert c.post("/api/signup", json={"code": "AAAAA-AAAAA", "username": "guess", "password": "a long enough password"}).status_code == 400
+    assert c.post("/api/signup", json={"code": "AAAAA-AAAAA", "username": "guess", "password": "a long enough password"}).status_code == 429
+    c, _, _ = setup()
+    h = _admin(c)
+    code = c.post("/api/invites", headers=h, json={}).get_json()["code"]
+    old = m.MAX_USERS
+    m.MAX_USERS = 2
+    try:
+        r = c.post("/api/signup", json={"code": code, "username": "extra", "password": "a long enough password"})
+        assert r.status_code == 400 and "room" in r.get_json()["error"]
+    finally:
+        m.MAX_USERS = old
+
+
+def test_cli_invite_and_setadmin(capsys):
+    setup()
+    assert m._cli(["marley_api.py", "setadmin", "bhavu"]) == 0
+    assert m.load_users()["bhavu"]["admin"] is True
+    assert m._cli(["marley_api.py", "invite", "--days", "3"]) == 0
+    out = capsys.readouterr().out
+    assert "Invite code" in out and len(m.load_invites()) == 1
+
+
+def test_keys_first_then_settings_then_start():
+    _fresh_base()
+    c, sec, calls = setup()
+    _, h = login(c)
+    r = c.post("/api/accounts/keys", headers=h, json={"label": "Fresh", "api_key": "NEWKEY1234", "api_secret": "NEWSECRET123"})
+    assert r.status_code == 201
+    name = r.get_json()["name"]
+    assert name == "bhavu-Fresh" and set(sec.d[name]) == {"API_Key", "API_Secret"}       # keys only, nothing else yet
+    assert m.load_users()["bhavu"]["bots"][-1] == name
+    row = c.get("/api/bots", headers=h).get_json()["bots"][-1]
+    assert row["setup_needed"] == ["Symbol", "Step", "Max_Position"]
+    r = c.post(f"/api/bots/{name}/start", headers=h, json={})
+    assert r.status_code == 400 and "finish the setup" in r.get_json()["error"] and not calls
+    r = c.put(f"/api/bots/{name}/settings", headers=h, json={"settings": {"Symbol": "soxlbusd", "Step": "1", "Max_Position": "50", "Leverage": "3"}})
+    assert r.status_code == 200 and r.get_json()["setup_needed"] == []
+    assert sec.d[name]["Symbol"] == "SOXLBUSD" and sec.d[name]["API_Key"] == "NEWKEY1234"
+    assert c.post(f"/api/bots/{name}/start", headers=h, json={}).status_code == 200 and calls[-1][0] == "start"
+
+
+def test_keys_endpoint_checks_everything():
+    _fresh_base()
+    c, sec, _ = setup(verify=lambda k, s: (False, "Delta did not accept that key and secret."))
+    _, h = login(c)
+    body = {"label": "Bad", "api_key": "WRONGKEY123", "api_secret": "WRONGSECRET1"}
+    r = c.post("/api/accounts/keys", headers=h, json=body)
+    assert r.status_code == 400 and "did not accept" in r.get_json()["error"] and "bhavu-Bad" not in sec.d
+    c, sec, _ = setup()
+    _, h = login(c)
+    assert c.post("/api/accounts/keys", headers=h, json={**body, "label": "no spaces"}).status_code == 400
+    assert c.post("/api/accounts/keys", headers=h, json={**body, "api_key": "short"}).status_code == 400
+    # a key that already runs a bot (even another user's) cannot be added again
+    assert c.post("/api/accounts/keys", headers=h, json={**body, "api_key": "BRANDNEWKEY"}).status_code == 201
+    sec.d["BhavuSox"]["API_Key"] = "KEY12345"
+    r = c.post("/api/accounts/keys", headers=h, json={"label": "Dup2", "api_key": "KEY12345", "api_secret": "SECRETSECRET"})
+    assert r.status_code == 400 and "already added" in r.get_json()["error"]
+    sec.d["SKSNXX"]["API_Key"] = "OTHERUSERKEY"
+    r = c.post("/api/accounts/keys", headers=h, json={"label": "Dup3", "api_key": "OTHERUSERKEY", "api_secret": "SECRETSECRET"})
+    assert r.status_code == 400 and "already added" in r.get_json()["error"]
+
+
+def test_symbol_and_leverage_edit_rules():
+    import os, json as _j
+    _fresh_base()
+    run = {"on": False}
+    c, sec, _ = setup(active=lambda n: run["on"])
+    _, h = login(c)
+    put = lambda s: c.put("/api/bots/BhavuSox/settings", headers=h, json={"settings": s})
+    assert put({"Leverage": "5"}).status_code == 200 and sec.d["BhavuSox"]["Leverage"] == "5"
+    assert put({"Symbol": "ETHUSD"}).status_code == 200 and sec.d["BhavuSox"]["Symbol"] == "ETHUSD"     # no record yet
+    r = put({"Symbol": "NOPE"})
+    assert r.status_code == 400 and "no instrument" in r.get_json()["fields"]["Symbol"]
+    run["on"] = True
+    r = put({"Leverage": "2"})
+    assert r.status_code == 400 and "stop the bot" in r.get_json()["fields"]["Leverage"]
+    assert put({"Leverage": "5"}).status_code == 200                      # unchanged value is fine while running
+    assert put({"Step": "2"}).status_code == 200                          # other settings still allowed
+    run["on"] = False
+    os.makedirs(os.path.join(m.BASE, "state-BhavuSox"))
+    _j.dump({"obls": {}, "net": 0}, open(os.path.join(m.BASE, "state-BhavuSox", "ETHUSD.ledger.json"), "w"))
+    r = put({"Symbol": "SOXLBUSD"})
+    assert r.status_code == 400 and "new account" in r.get_json()["fields"]["Symbol"]
+    assert sec.d["BhavuSox"]["Symbol"] == "ETHUSD"
+    assert put({"Symbol": "ETHUSD"}).status_code == 200                   # same instrument, no change
+
+
+def test_instruments_list_is_cached():
+    calls = []
+    def fake():
+        calls.append(1)
+        return [{"symbol": "SOXLBUSD", "underlying": "SOXL", "contract_value": 0.1, "tick_size": "0.01"}]
+    m.save_users({"bhavu": {"pw": m.hash_pw("correct horse battery"), "bots": [], "tv": 0}})
+    app = m.create_app(secrets_client=FakeSecrets(), sign_key="test-key", instruments=fake)
+    c = app.test_client()
+    assert c.get("/api/instruments").status_code == 401
+    h = login(c)[1]
+    for _ in range(3):
+        r = c.get("/api/instruments", headers=h)
+        assert r.status_code == 200 and r.get_json()["instruments"][0]["symbol"] == "SOXLBUSD"
+    assert len(calls) == 1
+
+
+def test_public_instruments_parser(monkeypatch):
+    import requests
+    class R:
+        def json(self):
+            return {"result": [
+                {"symbol": "SOXLBUSD", "contract_type": "perpetual_futures", "state": "live", "contract_value": "0.1", "tick_size": "0.01", "underlying_asset": {"symbol": "SOXL"}},
+                {"symbol": "C-BTC-100000-290126", "contract_type": "call_options", "state": "live", "contract_value": "0.001"},
+                {"symbol": "OLDUSD", "contract_type": "perpetual_futures", "state": "expired", "contract_value": "1"},
+                {"symbol": "BTCUSD", "contract_type": "perpetual_futures", "state": "live", "contract_value": "0.001", "underlying_asset": {"symbol": "BTC"}},
+                {"symbol": "NOVALUE", "contract_type": "perpetual_futures", "state": "live"}]}
+    monkeypatch.setattr(requests, "get", lambda *a, **k: R())
+    out = m.public_instruments()
+    assert [o["symbol"] for o in out] == ["BTCUSD", "SOXLBUSD"] and out[1]["contract_value"] == 0.1

@@ -25,7 +25,7 @@ export default function App() {
         : session ? h(Main, { session, setSession })
           : h(Login, { onLogin: async (r) => {
               setToken(r.token);
-              const s = { token: r.token, username: r.username };
+              const s = { token: r.token, username: r.username, admin: !!r.admin };
               try { await SecureStore.setItemAsync(KEY, JSON.stringify(s)); } catch (e) {}
               setSession(s);
             } })));
@@ -39,7 +39,7 @@ function Boot({ setBoot, setSession }) {
         if (raw) {
           const s = JSON.parse(raw);
           setToken(s.token);
-          try { await api.me(); setSession(s); } catch (e) { setToken(null); }
+          try { const me = await api.me(); setSession({ ...s, admin: !!me.admin }); } catch (e) { setToken(null); }
         }
       } catch (e) {}
       setBoot(false);
@@ -72,7 +72,7 @@ function Main({ session, setSession }) {
 
   const onToken = async (token) => {
     setToken(token);
-    const s = { token, username: session.username };
+    const s = { token, username: session.username, admin: session.admin };
     try { await SecureStore.setItemAsync(KEY, JSON.stringify(s)); } catch (e) {}
     setSession(s);
   };
@@ -97,16 +97,17 @@ function Main({ session, setSession }) {
   }), [refresh]);
 
   const names = bots.map((b) => b.name);
+  const onKeysAdded = async (name) => { await refresh(); setSelected(name); setTab('bot'); };
   const symbols = [...new Set(bots.map((b) => b.state && b.state.symbol).filter(Boolean))];
   const openBot = (n) => { setSelected(n); setTab('bot'); };
   const row = bots.find((b) => b.name === (selected && names.includes(selected) ? selected : names[0]));
 
   let body;
   if (tab === 'home') body = h(Home, { bots, error, loading, onRefresh: refresh, onOpen: openBot, act, busy });
-  else if (tab === 'bot') body = h(Bot, { names, selected, setSelected, row, act, busy });
-  else if (tab === 'analyze') body = h(Analyze, { symbols });
+  else if (tab === 'bot') body = h(Bot, { names, selected, setSelected, row, act, busy, refreshBots: refresh });
+  else if (tab === 'analyze') body = h(Analyze, { symbols, names });
   else if (tab === 'alerts') body = h(Alerts, { names });
-  else body = h(Account, { username: session.username, bots, onToken, onLogout: logout, onChanged: refresh });
+  else body = h(Account, { username: session.username, admin: session.admin, bots, onToken, onLogout: logout, onChanged: refresh, onKeysAdded });
 
   return h(View, { style: { flex: 1 } },
     h(View, { style: { flex: 1 } }, body),

@@ -1,2 +1,3 @@
-Marley build 2026-12-29b (f0624adb)
+Marley build 2026-12-29c (invites, two-step setup)
 bot: clean start rebuilds grid; strict secret rows; plain-words Delta errors; held lots sell just above the price (no cost floor)
+app: invite sign-up, keys-first account setup, instrument picker
