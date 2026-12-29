@@ -1,0 +1,186 @@
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { View, ScrollView, RefreshControl, Alert } from 'react-native';
+import { C, PAD } from './theme';
+import { h, Card, Row, Label, Big, T, Btn, Chip, Field, Msg, Gap, Dot, Progress, Spin } from './ui';
+import { api, memo } from './api';
+import { num, money, signed, px, cycleNet, freeLots, ladderTable, buyLevels, risk } from './logic';
+
+const FIELDS = [
+  ['Step', 'Buy step'], ['Counter_Step', 'Sell step (counter step)'], ['Order_Size', 'Order size (lots)'],
+  ['Max_Position', 'Max position (lots)'], ['Max_Open_Orders', 'Max open orders'],
+  ['Order_Range_Pct', 'Order range % (0 = all)'], ['Floor_Price', 'Floor price (blank = none)'],
+];
+
+function Stat({ label, value, color }) {
+  return h(View, { style: { flex: 1 } }, h(Label, null, label), h(T, { bold: true, color }, value));
+}
+
+export default function Bot({ names, selected, setSelected, row, act, busy, refreshBots }) {
+  const name = selected && names.includes(selected) ? selected : names[0];
+  const [info, setInfo] = useState(null);
+  const [err, setErr] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [target, setTarget] = useState(10);
+  const [form, setForm] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [saveMsg, setSaveMsg] = useState(null);
+  const dirty = useRef(false);
+
+  const load = useCallback(async () => {
+    if (!name) return;
+    setLoading(true);
+    try {
+      const j = await api.info(name);
+      setInfo(j); setErr('');
+      if (j.symbol && j.contract_value) memo.contract[j.symbol] = j.contract_value;
+      if (!dirty.current) setForm({ ...j.settings });
+    } catch (e) { setErr(e.message); } finally { setLoading(false); }
+  }, [name]);
+
+  useEffect(() => { setInfo(null); setSaveMsg(null); dirty.current = false; load(); }, [name]);
+  useEffect(() => { const t = setInterval(load, 20000); return () => clearInterval(t); }, [load]);
+
+  if (!name) return h(View, { style: { padding: PAD } }, h(T, { color: C.dim }, 'No accounts yet. Add one in the Account tab.'));
+
+  const set = (k, v) => { dirty.current = true; setForm({ ...form, [k]: v }); };
+
+  async function save() {
+    const changed = {};
+    for (const k of Object.keys(info.settings)) {
+      if (k === 'Leverage') continue;
+      if (String(form[k] ?? '') !== String(info.settings[k] ?? '')) changed[k] = form[k] ?? '';
+    }
+    if (!Object.keys(changed).length) { setSaveMsg({ kind: 'info', text: 'Nothing changed.' }); return; }
+    setSaving(true); setSaveMsg(null);
+    try {
+      const r = await api.saveSettings(name, changed);
+      dirty.current = false;
+      setSaveMsg({ kind: 'ok', text: 'Saved: ' + r.changed.join(', ') + '. It takes effect when you Restart the bot. Restart cancels its orders and lays the grid again at the new settings.' });
+      load();
+    } catch (e) {
+      const f = e.fields ? ' ' + Object.entries(e.fields).map(([k, v]) => `${k}: ${v}`).join('; ') : '';
+      setSaveMsg({ kind: 'error', text: e.message + f });
+    } finally { setSaving(false); }
+  }
+
+  const st = info && info.state;
+  const price = info && info.price;
+  const contract = info && info.contract_value;
+  const s = info ? info.settings : {};
+  const step = num(s.Step), cstep = num(s.Counter_Step) || step;
+  const lev = num(s.Leverage, 1), maxPos = num(s.Max_Position, 0);
+  const ready = info && price && contract;
+  const cyc = ready && cstep ? cycleNet(cstep, price, contract) : 0;
+  const fl = ready && st ? freeLots({ target, netProfit: st.net, price, contract, cycleProfit: cyc }) : null;
+  const rk = ready ? risk({ lots: info.lots, price, contract, leverage: lev, maxPosition: maxPos, step }) : null;
+  const sells = info ? info.lots.filter(([sell]) => !price || sell > price).slice(0, 5) : [];
+  const buys = ready && step ? buyLevels(price, info.anchor, step, 5) : [];
+  const ladder = ready && cstep ? ladderTable(info.lots, price, cstep, contract, 6, 6) : [];
+  const running = info ? info.running : row && row.running;
+
+  return h(ScrollView, {
+    style: { flex: 1 }, contentContainerStyle: { padding: PAD }, keyboardShouldPersistTaps: 'handled',
+    refreshControl: h(RefreshControl, { refreshing: loading, onRefresh: load, tintColor: C.sky }),
+  },
+    names.length > 1 ? h(Row, { style: { flexWrap: 'wrap' } }, names.map((n) => h(Chip, { key: n, title: n, on: n === name, onPress: () => setSelected(n) }))) : null,
+    h(Msg, { kind: 'error' }, err),
+    !info && !err ? h(Spin) : null,
+    info ? h(View, null,
+      h(Card, null,
+        h(Row, { style: { justifyContent: 'space-between' } },
+          h(Row, null, h(Dot, { on: running }), h(T, { bold: true, size: 18 }, name)),
+          h(T, { color: C.dim }, info.symbol)),
+        h(Gap, { n: 8 }),
+        h(Row, null,
+          h(Stat, { label: 'Price', value: price ? px(price) : '-' }),
+          h(Stat, { label: 'Held', value: st ? `${st.held_lots} lots` : '-' }),
+          h(Stat, { label: 'Cycles', value: st ? String(st.cycles_done) : '-' })),
+        h(Gap, { n: 10 }),
+        h(Row, null,
+          h(Stat, { label: 'Net profit', value: st ? signed(st.net) : '-', color: st && st.net < 0 ? C.red : C.green }),
+          h(Stat, { label: 'Fees', value: st ? money(st.fees) : '-' }),
+          h(Stat, { label: 'Today', value: row && row.state ? signed(row.state.today_net) : '-' })),
+        !st ? h(T, { color: C.dim, size: 13, style: { marginTop: 10 } }, 'No record yet: the numbers appear after the bot has run once.') : null,
+        h(Gap, { n: 12 }),
+        h(Row, null,
+          running
+            ? h(Btn, { title: 'Stop', kind: 'ghost', onPress: () => act(name, 'stop').then(load), disabled: !!busy[name], style: { flex: 1 } })
+            : h(Btn, { title: 'Start', kind: 'good', onPress: () => act(name, 'start').then(load), disabled: !!busy[name], style: { flex: 1 } }),
+          h(Gap, { n: 8 }),
+          h(Btn, { title: 'Restart', kind: 'ghost', onPress: () => act(name, 'restart').then(load), disabled: !!busy[name], style: { flex: 1 } }))),
+
+      info.alerts && info.alerts.length ? h(Card, null,
+        h(Label, null, 'Latest notice'), h(Gap, { n: 4 }), h(T, null, info.alerts[info.alerts.length - 1])) : null,
+
+      // ---- free lots
+      fl ? h(Card, null,
+        h(Label, null, 'Free lots'),
+        h(Gap, { n: 6 }),
+        h(Row, { style: { justifyContent: 'space-between' } },
+          h(T, { color: C.dim }, 'I want'),
+          h(Row, null,
+            h(Btn, { title: '-10', kind: 'ghost', onPress: () => setTarget(Math.max(1, target - 10)), style: { paddingHorizontal: 10 } }), h(Gap, { n: 4 }),
+            h(Btn, { title: '-1', kind: 'ghost', onPress: () => setTarget(Math.max(1, target - 1)), style: { paddingHorizontal: 12 } }),
+            h(Big, { style: { fontSize: 22, marginHorizontal: 12 } }, String(target)),
+            h(Btn, { title: '+1', kind: 'ghost', onPress: () => setTarget(target + 1), style: { paddingHorizontal: 12 } }), h(Gap, { n: 4 }),
+            h(Btn, { title: '+10', kind: 'ghost', onPress: () => setTarget(target + 10), style: { paddingHorizontal: 10 } }))),
+        h(Gap, { n: 10 }),
+        h(Progress, { percent: fl.percent }),
+        h(Gap, { n: 8 }),
+        h(T, null, `${fl.freeNow} lot${fl.freeNow === 1 ? '' : 's'} paid for so far (one lot = ${money(fl.oneLot)}).`),
+        h(T, { color: C.dim, size: 13 }, `To get ${target} free: ${money(fl.profitNeeded)} of profit. Still needed: ${money(fl.profitLeft)}.`),
+        h(T, { color: C.sky, style: { marginTop: 6 } },
+          fl.cyclesLeft === null ? '' : fl.cyclesLeft === 0 ? 'Done: your profit already covers them.' : `About ${fl.cyclesLeft} more cycles (each earns about ${money(cyc, 3)} after fees).`)) : null,
+
+      // ---- next orders
+      ready ? h(Card, null,
+        h(Label, null, 'Next orders'),
+        h(Gap, { n: 6 }),
+        h(Row, { style: { alignItems: 'flex-start' } },
+          h(View, { style: { flex: 1 } }, h(T, { color: C.green, bold: true }, 'Sells above'), sells.length ? sells.map(([sp]) => h(T, { key: 's' + sp }, px(sp))) : h(T, { color: C.dim }, 'none')),
+          h(View, { style: { flex: 1 } }, h(T, { color: C.sky, bold: true }, 'Buys below'), buys.length ? buys.map((b) => h(T, { key: 'b' + b }, px(b))) : h(T, { color: C.dim }, 'none')))) : null,
+
+      // ---- risk
+      rk ? h(Card, null,
+        h(Label, null, 'Risk'),
+        h(Gap, { n: 6 }),
+        h(Row, null,
+          h(Stat, { label: 'Held / max', value: `${rk.held} / ${maxPos}` }),
+          h(Stat, { label: 'Room to buy', value: `${rk.room} lots` }),
+          h(Stat, { label: 'Avg cost', value: rk.avgCost ? px(rk.avgCost) : '-' })),
+        h(Gap, { n: 10 }),
+        h(Row, null,
+          h(Stat, { label: 'Margin used', value: rk.marginNow === null ? '-' : money(rk.marginNow) }),
+          h(Stat, { label: 'Margin if full', value: rk.marginFull === null ? '-' : money(rk.marginFull) }),
+          h(Stat, { label: 'Unrealised', value: signed(rk.unreal), color: rk.unreal < 0 ? C.red : C.green })),
+        rk.lowestBuy ? h(T, { color: C.dim, size: 13, style: { marginTop: 10 } }, `If every buy fills, the lowest one is about ${px(rk.lowestBuy)}.`) : null) : null,
+
+      // ---- ladder profit and loss
+      ladder.length ? h(Card, null,
+        h(Label, null, 'Ladder profit and loss'),
+        h(T, { color: C.dim, size: 12, style: { marginVertical: 6 } }, 'If the price moved straight to each level: lots whose sell is reached are sold (booked against their cost), the rest are valued at that price. Rebuys not counted.'),
+        h(Row, { style: { marginBottom: 4 } }, h(T, { color: C.dim, size: 12, style: { flex: 1 } }, 'Price'), h(T, { color: C.dim, size: 12, style: { width: 56, textAlign: 'right' } }, 'Sold'), h(T, { color: C.dim, size: 12, style: { width: 90, textAlign: 'right' } }, 'Total')),
+        ladder.map((r) => h(Row, { key: 'L' + r.k, style: { paddingVertical: 4, borderTopWidth: r.k === 0 ? 1 : 0, borderBottomWidth: r.k === 0 ? 1 : 0, borderColor: C.sky } },
+          h(T, { style: { flex: 1 }, color: r.k === 0 ? C.sky : C.text }, px(r.price) + (r.k === 0 ? '  now' : '')),
+          h(T, { style: { width: 56, textAlign: 'right' }, color: C.dim }, String(r.sold)),
+          h(T, { style: { width: 90, textAlign: 'right' }, color: r.total < 0 ? C.red : C.green }, signed(r.total))))) : null,
+
+      // ---- settings
+      h(Card, null,
+        h(Label, null, 'Settings'),
+        h(T, { color: C.dim, size: 12, style: { marginVertical: 6 } }, 'Your API keys are never shown or changed here.'),
+        FIELDS.map(([k, lab]) => h(Field, { key: k, label: lab, value: form[k], onChangeText: (v) => set(k, v), keyboard: 'decimal-pad' })),
+        h(Label, { style: { marginBottom: 6 } }, 'Compound (profit buys extra lots)'),
+        h(Row, null,
+          h(Chip, { title: 'On', on: String(form.Compound).toLowerCase() === 'true', onPress: () => set('Compound', 'true') }),
+          h(Chip, { title: 'Off', on: String(form.Compound).toLowerCase() !== 'true', onPress: () => set('Compound', 'false') })),
+        saveMsg ? h(Msg, { kind: saveMsg.kind }, saveMsg.text) : null,
+        h(Btn, { title: saving ? 'Saving...' : 'Save settings', onPress: save, disabled: saving }),
+        saveMsg && saveMsg.kind === 'ok' ? h(View, null, h(Gap, { n: 8 }), h(Btn, { title: 'Restart now with the new settings', kind: 'good', onPress: () => act(name, 'restart').then(load), disabled: !!busy[name] })) : null),
+
+      // ---- more
+      h(Card, null,
+        h(Label, null, 'More'),
+        h(Gap, { n: 8 }),
+        h(Btn, { title: 'Stop but keep the orders on Delta', kind: 'ghost', onPress: () => act(name, 'stop-keep-orders').then(load), disabled: !!busy[name] }))) : null);
+}
