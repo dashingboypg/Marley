@@ -47,14 +47,14 @@ export default function InstrumentPicker({ label, value, onChange, disabled, not
     h(Pressable, {
       onPress: () => { if (!disabled) setOpen(true); },
       style: { backgroundColor: C.card2, borderColor: C.line, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 12, opacity: disabled ? 0.5 : 1 },
-    }, h(Text, { style: { color: value ? C.text : '#4b5b78', fontSize: 16 } }, value || 'Choose an instrument')),
+    }, h(Text, { style: { color: value ? C.text : '#5f7f89', fontSize: 16 } }, value || 'Choose an instrument')),
     note ? h(T, { color: C.dim, size: 12, style: { marginTop: 4 } }, note) : null,
     h(Modal, { visible: open, animationType: 'slide', onRequestClose: () => setOpen(false) },
       h(SafeAreaView, { style: { flex: 1, backgroundColor: C.bg } },
         h(View, { style: { padding: PAD } },
           h(TextInput, {
             style: { backgroundColor: C.card2, borderColor: C.line, borderWidth: 1, borderRadius: 12, color: C.text, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16 },
-            value: q, onChangeText: setQ, placeholder: 'Search, e.g. SOX or BTC', placeholderTextColor: '#4b5b78',
+            value: q, onChangeText: setQ, placeholder: 'Search, e.g. SOX or BTC', placeholderTextColor: '#5f7f89',
             autoCapitalize: 'characters', autoCorrect: false, autoFocus: true,
           }),
           h(View, { style: { height: 8 } }),

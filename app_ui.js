@@ -5,15 +5,15 @@ import { C, PAD } from './theme';
 export const h = React.createElement;
 
 const s = StyleSheet.create({
-  card: { backgroundColor: C.card, borderColor: C.line, borderWidth: 1, borderRadius: 16, padding: PAD, marginBottom: 12 },
+  card: { backgroundColor: C.card, borderColor: C.line, borderWidth: 1, borderRadius: 20, padding: 18, marginBottom: 14 },
   row: { flexDirection: 'row', alignItems: 'center' },
-  label: { color: C.dim, fontSize: 12, letterSpacing: 0.6, textTransform: 'uppercase' },
-  big: { color: C.text, fontSize: 26, fontWeight: '700' },
+  label: { color: C.dim, fontSize: 12 },
+  big: { color: C.text, fontSize: 30, fontWeight: '700' },
   text: { color: C.text, fontSize: 15 },
-  btn: { borderRadius: 12, paddingVertical: 12, paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center' },
+  btn: { borderRadius: 14, minHeight: 48, paddingVertical: 12, paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center' },
   btnText: { fontWeight: '700', fontSize: 15 },
-  input: { backgroundColor: C.card2, borderColor: C.line, borderWidth: 1, borderRadius: 12, color: C.text, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16 },
-  chip: { borderRadius: 999, borderWidth: 1, paddingVertical: 6, paddingHorizontal: 12, marginRight: 8, marginBottom: 8 },
+  input: { backgroundColor: C.bg, borderColor: C.line, borderWidth: 1, borderRadius: 12, color: C.text, minHeight: 48, paddingHorizontal: 14, paddingVertical: 10, fontSize: 16 },
+  chip: { borderRadius: 999, borderWidth: 1, minHeight: 40, justifyContent: 'center', paddingVertical: 6, paddingHorizontal: 12, marginRight: 8, marginBottom: 8 },
 });
 
 export function Card({ style, children }) { return h(View, { style: [s.card, style] }, children); }
@@ -27,7 +27,7 @@ export function Gap({ n = 8 }) { return h(View, { style: { height: n, width: n }
 
 export function Btn({ title, onPress, kind = 'primary', disabled, style }) {
   const bg = kind === 'primary' ? C.blue : kind === 'danger' ? C.red : kind === 'good' ? C.green : 'transparent';
-  const fg = kind === 'good' ? '#04110c' : kind === 'ghost' ? C.sky : '#fff';
+  const fg = kind === 'ghost' ? C.sky : kind === 'danger' ? '#2a0f06' : '#04201c';
   return h(Pressable, {
     onPress, disabled,
     style: ({ pressed }) => [s.btn, { backgroundColor: bg, opacity: disabled ? 0.4 : pressed ? 0.75 : 1 },
@@ -36,8 +36,8 @@ export function Btn({ title, onPress, kind = 'primary', disabled, style }) {
 }
 
 export function Chip({ title, on, onPress }) {
-  return h(Pressable, { onPress, style: [s.chip, { borderColor: on ? C.sky : C.line, backgroundColor: on ? '#0e2a3d' : 'transparent' }] },
-    h(Text, { style: { color: on ? C.sky : C.dim, fontSize: 13, fontWeight: '600' } }, title));
+  return h(Pressable, { onPress, style: [s.chip, { borderColor: on ? C.sky : C.line, backgroundColor: on ? C.sky : 'transparent' }] },
+    h(Text, { style: { color: on ? '#04201c' : C.dim, fontSize: 13, fontWeight: '600' } }, title));
 }
 
 export function Field({ label, value, onChangeText, secure, keyboard, placeholder, autoCap = 'none' }) {
@@ -45,7 +45,7 @@ export function Field({ label, value, onChangeText, secure, keyboard, placeholde
     h(Label, { style: { marginBottom: 4 } }, label),
     h(TextInput, {
       style: s.input, value: String(value ?? ''), onChangeText, secureTextEntry: !!secure,
-      keyboardType: keyboard || 'default', placeholder, placeholderTextColor: '#4b5b78',
+      keyboardType: keyboard || 'default', placeholder, placeholderTextColor: '#5f7f89',
       autoCapitalize: autoCap, autoCorrect: false,
     }));
 }

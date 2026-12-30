@@ -1,6 +1,6 @@
 export const C = {
-  bg: '#04070d', card: '#0b1220', card2: '#101a2e', line: '#16233a',
-  text: '#e7eefb', dim: '#8ea0bd', blue: '#3b82f6', green: '#22e3a0', sky: '#38bdf8',
-  red: '#ff5d73', amber: '#fbbf24',
+  bg: '#06141a', card: '#0d222b', card2: '#0a1a21', line: '#17323c',
+  text: '#e8f4f6', dim: '#8aa5ae', blue: '#2dd4bf', green: '#2dd4bf', sky: '#2dd4bf',
+  red: '#ff9a7a', amber: '#f5c46b',
 };
 export const PAD = 16;
