@@ -560,15 +560,19 @@ def test_notices_only_while_running_and_in_plain_words():
 
 # ------------------------------------------------------------------ strategy planner
 def test_projected_need_matches_a_hand_calculation():
-    # nothing held, price 10, step 1, max 3 lots, contract 1, 1x: buys at 9, 8, 7 -> value 24, loss (2+1+0)=3, keep (24+3)*1.1
+    # nothing held, price 10, step 1, max 3 lots, contract 1, 1x: buys at 9, 8, 7 -> value 24, loss (2+1+0)=3, the 3 lots at 7 are worth 21, keep (3+21)*1.1
     r = m.projected_need(0, 0, 10, 1, 3, 0, 1, 1)
-    assert r["lots"] == 3 and r["lowest"] == 7 and r["margin"] == 24 and r["loss"] == 3 and r["keep"] == 29.7
+    assert r["lots"] == 3 and r["lowest"] == 7 and r["margin"] == 24 and r["loss"] == 3 and r["keep"] == 26.4
     # a floor stops the buying: floor 8.5 -> only 9
     r = m.projected_need(0, 0, 10, 1, 3, 8.5, 1, 1)
     assert r["lots"] == 1 and r["lowest"] == 9
     # held lots count at their cost: 2 held at 10, max 3 -> 1 more at 9; value 29, loss 2*(10-9)=2
     r = m.projected_need(2, 10, 10, 1, 3, 0, 1, 1)
-    assert r["lots"] == 3 and r["margin"] == 29 and r["loss"] == 2
+    assert r["lots"] == 3 and r["margin"] == 29 and r["loss"] == 2 and r["keep"] == 31.9      # (2 + 3 lots x 9) x 1.1
+    # at 4x only the margin part shrinks: 3 lots at 7 = 21 -> 21/4 = 5.25; (3 + 5.25) x 1.1
+    assert m.projected_need(0, 0, 10, 1, 3, 0, 4, 1)["keep"] == 9.08
+    # SNXXBUSD from the screenshot: 44 lots from 15.0 down to 2.1, contract 1, 1x -> about 414 (was 731)
+    assert abs(m.projected_need(0, 0, 15.3, 0.3, 44, 2, 1, 1)["keep"] - 413.82) < 0.01
     # never below zero
     assert m.projected_need(0, 0, 2.5, 1, 100, 0, 1, 1)["lots"] == 2
 

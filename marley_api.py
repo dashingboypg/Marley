@@ -550,7 +550,7 @@ def real_account_view(api_key: str, api_secret: str) -> dict:
 def projected_need(held: int, entry: float, price: float, step: float, max_position: int, floor: float,
                    leverage: float, contract: float, cushion: float = 0.1) -> dict:
     """What a bot may still need if the price falls until it holds Max Position lots (or hits its floor):
-    margin on every lot plus the paper loss of all of them at the lowest buy, plus a cushion."""
+    the loss on all of them at the lowest buy, plus the margin on those lots valued at that price, plus a cushion."""
     held = max(0, int(held))
     entry = entry if entry and entry > 0 else price
     levels = []
@@ -561,8 +561,10 @@ def projected_need(held: int, entry: float, price: float, step: float, max_posit
     low = levels[-1] if levels else price
     value = contract * (held * entry + sum(levels))
     loss = contract * (held * max(0.0, entry - low) + sum(x - low for x in levels))
-    margin = value / leverage if leverage > 0 else value
-    return {"margin": round(margin, 2), "loss": round(loss, 2), "keep": round((margin + loss) * (1 + cushion), 2),
+    margin = value / leverage if leverage > 0 else value                      # locked when the lots are bought
+    at_bottom = contract * (held + len(levels)) * low                         # the same lots valued at the lowest price
+    keep = (loss + (at_bottom / leverage if leverage > 0 else at_bottom)) * (1 + cushion)
+    return {"margin": round(margin, 2), "loss": round(loss, 2), "keep": round(keep, 2),
             "lots": held + len(levels), "lowest": round(low, 6)}
 
 

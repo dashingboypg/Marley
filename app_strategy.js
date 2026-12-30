@@ -188,7 +188,7 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
           h(Gap, { n: 12 }),
           h(Label, null, 'Keep at least'),
           h(Big, { color: C.sky }, money(plan.keep, 0)),
-          h(T, { color: C.dim, size: 12, style: { marginTop: 4 } }, 'Margin plus paper loss, plus a 10% cushion.'))) : h(Card, null, h(T, { color: C.dim }, 'Fill the bottom price, step and leverage to see the capital needed.')),
+          h(T, { color: C.dim, size: 12, style: { marginTop: 4 } }, 'Loss at the bottom plus margin on the lots at their bottom value, plus 10%. The lots cost the amount shown as Lots worth, which is the most they can lose.'))) : h(Card, null, h(T, { color: C.dim }, 'Fill the bottom price, step and leverage to see the capital needed.')),
 
       plan && plan.fits ? h(Card, null,
         h(Label, null, 'Money on the account'),

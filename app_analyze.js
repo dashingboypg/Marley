@@ -88,7 +88,7 @@ export default function Analyze({ symbols, names }) {
         h(Gap, { n: 12 }),
         h(Row, null,
           h(View, { style: { flex: 1 } }, h(Label, null, 'Max lots'), h(T, { bold: true, size: 18 }, String(maxLots))),
-          h(View, { style: { flex: 1 } }, h(Label, null, 'Max capital'), h(T, { bold: true, size: 18 }, money(maxCap, 0))),
+          h(View, { style: { flex: 1 } }, h(Label, null, 'Lots worth at the peak'), h(T, { bold: true, size: 18 }, money(maxCap, 0))),
           h(View, { style: { flex: 1 } }, h(Label, null, 'Held at end'), h(T, { bold: true, size: 18 }, String(rep.held_end * lots)))),
         rep.res && rep.res !== '1m' ? h(T, { color: C.dim, size: 12, style: { marginTop: 10 } }, `Counted with ${RES_NAME[rep.res]} candles.`) : null) :
         h(Card, null, h(Field, { label: 'One lot = how much of the underlying?', value: lotSize, onChangeText: setLotSize, keyboard: 'decimal-pad' })),

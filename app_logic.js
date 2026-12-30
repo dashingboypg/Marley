@@ -118,16 +118,18 @@ export function gridCapital({ anchor, step, lots, contract, lotsPerLevel = 1 }) 
   return contract * lotsPerLevel * (lots * anchor - step * lots * (lots + 1) / 2);
 }
 
-// capital calculator: buy one lot at the top price and at every step down to the bottom price
+// capital calculator (the money to keep: loss at the bottom + margin on the lots at their bottom value, plus a cushion): buy one lot at the top price and at every step down to the bottom price
 export function calcCapital({ top, bottom, step, lotsPerLevel, contract, leverage, cushion = 0.1 }) {
   if (!(top >= bottom) || !(bottom > 0) || !(step > 0) || !(contract > 0)) return null;
   const levels = Math.floor((top - bottom) / step + 1e-9) + 1;
   const lots = levels * lotsPerLevel;
   const value = contract * lotsPerLevel * (levels * top - step * levels * (levels - 1) / 2);
   const paperLoss = contract * lotsPerLevel * (levels * (top - bottom) - step * levels * (levels - 1) / 2);
-  const margin = leverage > 0 ? value / leverage : null;
-  const keep = margin === null ? null : (margin + paperLoss) * (1 + cushion);
-  return { levels, lots, value, paperLoss, margin, keep, lowest: top - (levels - 1) * step };
+  const margin = leverage > 0 ? value / leverage : null;                       // locked when the lots are bought
+  const atBottom = value - paperLoss;                                           // what those lots are worth if the price sits at the bottom
+  // to ride down to the bottom the account must cover the loss taken, plus the margin on what is still held
+  const keep = margin === null ? null : (paperLoss + atBottom / leverage) * (1 + cushion);
+  return { levels, lots, value, paperLoss, margin, atBottom, keep, lowest: top - (levels - 1) * step };
 }
 
 // days to finish `cyclesLeft` lot-cycles at the pace the grid showed over `days` (cycles counted for one lot per level)

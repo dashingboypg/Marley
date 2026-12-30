@@ -55,7 +55,9 @@ assert.equal(gridCapital({ anchor: 20, step: 1, lots: 0, contract: 0.1 }), 0);
 const cc = calcCapital({ top: 100, bottom: 28.5, step: 0.5, lotsPerLevel: 1, contract: 0.1, leverage: 4.5 });
 assert.equal(cc.levels, 144); assert.equal(cc.lots, 144);
 assert.ok(Math.abs(cc.value - 925.2) < 1e-6); assert.ok(Math.abs(cc.paperLoss - 514.8) < 1e-6);
-assert.ok(Math.abs(cc.margin - 925.2 / 4.5) < 1e-6); assert.ok(Math.abs(cc.keep - (925.2 / 4.5 + 514.8) * 1.1) < 1e-6);
+assert.ok(Math.abs(cc.margin - 925.2 / 4.5) < 1e-6); assert.ok(Math.abs(cc.atBottom - 410.4) < 1e-6); assert.ok(Math.abs(cc.keep - (514.8 + 410.4 / 4.5) * 1.1) < 1e-6);
+// SNXXBUSD screenshot: 15 down to 2 by 0.3, contract 1, 1x -> 44 levels, lots worth 376.2 + keep (loss + value at the bottom) x 1.1
+{ const s = calcCapital({ top: 15, bottom: 2, step: 0.3, lotsPerLevel: 1, contract: 1, leverage: 1 }); assert.equal(s.levels, 44); assert.ok(Math.abs(s.value - 376.2) < 1e-6); assert.ok(Math.abs(s.keep - (s.value) * 1.1) < 1e-6); }
 assert.equal(cc.lowest, 28.5);
 assert.equal(calcCapital({ top: 20, bottom: 30, step: 1, lotsPerLevel: 1, contract: 1, leverage: 1 }), null);
 assert.equal(calcCapital({ top: 10, bottom: 5, step: 1, lotsPerLevel: 3, contract: 1, leverage: 0 }).keep, null);

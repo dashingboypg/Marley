@@ -247,7 +247,7 @@ export default function Bot({ names, selected, setSelected, row, act, busy, refr
           calc.keep === null ? null : h(View, null,
             h(Label, null, 'Keep at least'),
             h(Big, { color: C.sky }, money(calc.keep, 0)),
-            h(T, { color: C.dim, size: 12, style: { marginTop: 4 } }, `Margin plus paper loss, plus 10% cushion, at ${lev}x leverage.`)))
+            h(T, { color: C.dim, size: 12, style: { marginTop: 4 } }, `Loss at the bottom plus margin on the lots at their bottom value, plus 10%, at ${lev}x leverage.`)))
           : h(T, { color: C.dim, size: 13 }, 'Fill the bottom price (below the top) to see the result.')) : null,
 
       // ---- next orders
