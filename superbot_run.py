@@ -7,7 +7,7 @@ Superbot runner.
 Keys come from AWS Secrets Manager (JSON with "api_key" and "api_secret"); the instrument list
 and spacing come from the config file. The bot only touches instruments listed there.
 """
-import argparse, json, logging, os, time
+import argparse, json, logging, os, subprocess, time
 
 from superbot_core import Engine, FillRouter, InstrumentConfig, Ledger, Scoped, SpacingRule
 from reinvest import ReinvestEngine
@@ -39,7 +39,7 @@ def load_bot(name, region, base=None):
 
 
 ROWS = ("API_Key", "API_Secret", "Symbol", "Step", "Counter_Step", "Order_Size", "Max_Position", "Leverage",
-        "Max_Open_Orders", "Order_Range_Pct", "Compound", "Floor_Price")      # every row the bot reads
+        "Max_Open_Orders", "Order_Range_Pct", "Compound", "Floor_Price", "Stop_After_Lots", "Top_Price")      # every row the bot reads
 
 
 def conf_from_secret(d, name):
@@ -74,6 +74,10 @@ def conf_from_secret(d, name):
         ic["sweep_pct"] = 1.0                                # profit pot that buys the extra lots
     if g("Floor_Price") not in (None, ""):
         ic["floor_price"] = float(g("Floor_Price"))
+    if g("Stop_After_Lots") not in (None, "") and int(float(g("Stop_After_Lots"))) > 0:
+        ic["stop_after_lots"] = int(float(g("Stop_After_Lots")))      # blank = never stops by itself
+    if g("Top_Price") not in (None, ""):
+        ic["top_price"] = float(g("Top_Price"))
     ignored = sorted(k for k in d if k not in {r.lower() for r in ROWS})
     return {"secret_id": name, "poll_seconds": 3, "scan_seconds": 30, "ignored_rows": ignored,
             "instruments": {sym: ic}}
@@ -171,6 +175,9 @@ class Runner:
         self._apply(cfg, ic)
         lpath, mpath = self._paths(sym)
         meta = json.load(open(mpath)) if os.path.exists(mpath) else {}
+        if meta.pop("idle", None):                     # a Start after a "grid complete" that could not switch itself off
+            meta.pop("complete", None)
+            self.set_mode(sym, "run")
         if not meta:                                   # first run: ignore everything bought before now
             meta = {"since_us": int(time.time() * 1e6), "anchor": ic.get("anchor")}
         ledger = Ledger.from_json(open(lpath).read()) if os.path.exists(lpath) else None
@@ -261,7 +268,58 @@ class Runner:
             if pos is not None:
                 for a in u["eng"].reconcile(pos[0], price):
                     log.info("%s: %s", sym, a)
+        self._grid_complete(sym, u, price)
         self._save(sym, u)
+
+    # ---- stop when sold out
+    def _systemd_stop(self):
+        """Stop this bot's own service so it stays off. Returns True when that worked."""
+        name = self.conf.get("secret_id")
+        try:
+            if subprocess.run(["sudo", "-n", "true"], timeout=20).returncode != 0:
+                return False
+            subprocess.Popen(["sudo", "-n", "systemctl", "disable", "--now", f"superbot@{name}"])
+            return True
+        except Exception:
+            return False
+
+    def _grid_complete(self, sym, u, price):
+        """Stop_After_Lots: once the bot has held that many lots at once ("armed") and later holds none while the
+        price is at or above the grid's top (Top_Price, else the price it started at), cancel every order and stop."""
+        ic, eng, meta = u["ic"], u["eng"], u["meta"]
+        n = int(ic.get("stop_after_lots") or 0)
+        if not eng or (n <= 0 and not meta.get("complete")):
+            return
+        held = eng.held()
+        if meta.get("complete"):                       # cancelling: mode is "stop" until nothing is left on Delta
+            if eng._mine():
+                return
+            if meta.get("idle"):
+                return
+            return self._finish_complete(sym, u)
+        if held >= n:
+            meta["armed_stop"] = True
+        level = ic.get("top_price") or meta.get("anchor")
+        if meta.get("armed_stop") and held == 0 and level and price >= level:
+            meta["complete"] = True
+            self.set_mode(sym, "stop")
+            eng._alert(f"Grid complete: everything is sold and the price {price} is at the top ({level}). "
+                       f"Banked {eng.L.net:+.2f}. Orders cancelled; the bot stops.")
+            log.info("%s: grid complete, cancelling orders and stopping", sym)
+
+    def _finish_complete(self, sym, u):
+        meta = u["meta"]
+        stopper = getattr(self, "disable", None) or self._systemd_stop
+        meta.pop("complete", None)
+        meta.pop("armed_stop", None)
+        self.set_mode(sym, "run")                      # so a later Start trades again from a clean slate
+        self._save(sym, u)
+        if not stopper():                              # could not switch the service off: stay idle, never rebuy
+            meta["complete"] = meta["idle"] = True
+            self.set_mode(sym, "stop")
+            log.warning("%s: grid complete but the service could not be stopped; staying idle. Use: bot stop %s",
+                        sym, self.conf.get("secret_id"))
+            self._save(sym, u)
 
     # ---- management (used by the control API)
     def tick_all(self):

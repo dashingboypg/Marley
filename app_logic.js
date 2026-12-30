@@ -187,3 +187,17 @@ export const onePassProfit = ({ lots, step, top, bottom, contract }) => lots * c
 
 // profit from `cycles` finished grid cycles at `lotsPerLevel` lots per level
 export const cyclesProfit = ({ cycles, lotsPerLevel, step, top, bottom, contract }) => cycles * lotsPerLevel * cycleNet(step, (top + bottom) / 2, contract);
+
+// what the bot will have made when every lot it holds sells at its own sell price (after fees):
+// banked profit now + for each held lot (sell - buy) x lot size, less the fees of its buy and its sell.
+// lots = [[sellPrice, buyPrice], ...]
+export function sellOutTotal({ net, lots, contract }) {
+  if (net === null || net === undefined || !contract) return null;
+  let gap = 0, vol = 0;
+  for (const [sell, cost] of lots || []) { gap += sell - cost; vol += sell + cost; }
+  return net + gap * contract - vol * contract * FEE_RATE;
+}
+
+// profit of `cycles` finished cycles whose buy and sell prices added up to `vol` (fees paid at the prices actually traded)
+export const cyclesNet = ({ cycles, vol, lotsPerLevel, step, contract }) =>
+  lotsPerLevel * (cycles * step * contract - vol * contract * FEE_RATE);

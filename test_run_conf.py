@@ -80,3 +80,76 @@ def test_refused_buys_do_not_stop_the_sells_or_the_rest_of_the_tick():
     eng._buy_pause_until = 0
     eng.tick(39.4)
     assert eng.last_error is None and len(eng._mine()) > n_before
+
+
+def test_stop_after_lots_rows_are_read():
+    from superbot_run import conf_from_secret
+    base = {"Symbol": "SOXLBUSD", "Step": "1", "Max_Position": "200"}
+    ic = conf_from_secret(dict(base), "b")["instruments"]["SOXLBUSD"]
+    assert "stop_after_lots" not in ic and "top_price" not in ic          # blank = never stops
+    ic = conf_from_secret({**base, "Stop_After_Lots": "20", "Top_Price": "170"}, "b")["instruments"]["SOXLBUSD"]
+    assert ic["stop_after_lots"] == 20 and ic["top_price"] == 170.0
+    ic = conf_from_secret({**base, "Stop_After_Lots": ""}, "b")["instruments"]["SOXLBUSD"]
+    assert "stop_after_lots" not in ic
+
+
+def test_grid_complete_arms_after_n_lots_then_stops_when_sold_out_at_the_top():
+    import json, os, tempfile
+    from superbot_run import Runner
+
+    class L:
+        net = 12.5
+        def to_json(s): return "{}"
+    class Eng:
+        def __init__(s): s.h, s.open, s.alerts, s.L = 0, [], [], L()
+        def held(s): return s.h
+        def _mine(s): return s.open
+        def _alert(s, m): s.alerts.append(m)
+
+    d = tempfile.mkdtemp()
+    r = Runner({"instruments": {}, "secret_id": "bot1"}, None, state_dir=d)
+    mode = lambda: json.load(open(os.path.join(d, "control.json"))).get("SYM", "run") if os.path.exists(os.path.join(d, "control.json")) else "run"
+    stops = []
+    r.disable = lambda: stops.append(1) or True
+    e = Eng()
+    u = {"ic": {"stop_after_lots": 3}, "eng": e, "meta": {"anchor": 100.0}}
+    e.h = 1
+    r._grid_complete("SYM", u, 150)                  # fewer lots than N: not armed
+    e.h = 0
+    r._grid_complete("SYM", u, 150)                  # sold out above the start, but never armed: keeps running
+    assert not u["meta"].get("complete") and not stops
+    e.h = 3
+    r._grid_complete("SYM", u, 90)
+    assert u["meta"]["armed_stop"]
+    e.h = 2
+    r._grid_complete("SYM", u, 150)                  # still holding: nothing
+    e.h = 0
+    r._grid_complete("SYM", u, 99)                   # sold out but below the top: nothing
+    assert not u["meta"].get("complete")
+    r._grid_complete("SYM", u, 100)                  # sold out at the top: cancel everything
+    assert u["meta"]["complete"] and mode() == "stop" and e.alerts and not stops
+    e.open = ["order"]
+    r._grid_complete("SYM", u, 100)                  # orders still on Delta: wait
+    assert not stops
+    e.open = []
+    r._grid_complete("SYM", u, 100)                  # nothing left: switch the service off, reset for a later Start
+    assert stops == [1] and mode() == "run" and not u["meta"].get("complete") and not u["meta"].get("armed_stop")
+
+    # top price setting wins over the start price; blank setting means it never stops
+    e2 = Eng(); u2 = {"ic": {"stop_after_lots": 2, "top_price": 170.0}, "eng": e2, "meta": {"anchor": 100.0}}
+    e2.h = 5; r._grid_complete("SYM", u2, 120); e2.h = 0
+    r._grid_complete("SYM", u2, 150)
+    assert not u2["meta"].get("complete")
+    r._grid_complete("SYM", u2, 171)
+    assert u2["meta"]["complete"]
+    u3 = {"ic": {}, "eng": Eng(), "meta": {"anchor": 100.0}}
+    u3["eng"].h = 50; r._grid_complete("SYM", u3, 120); u3["eng"].h = 0; r._grid_complete("SYM", u3, 500)
+    assert u3["meta"] == {"anchor": 100.0}
+
+    # the service could not be switched off: stay idle, never trade again until a Start
+    e4 = Eng(); u4 = {"ic": {"stop_after_lots": 1}, "eng": e4, "meta": {"anchor": 10.0}}
+    r2 = Runner({"instruments": {}, "secret_id": "bot2"}, None, state_dir=tempfile.mkdtemp())
+    r2.disable = lambda: False
+    e4.h = 1; r2._grid_complete("SYM", u4, 9); e4.h = 0
+    r2._grid_complete("SYM", u4, 11); r2._grid_complete("SYM", u4, 11)
+    assert u4["meta"]["idle"] and u4["meta"]["complete"]

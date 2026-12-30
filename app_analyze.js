@@ -4,7 +4,7 @@ import { C, PAD } from './theme';
 import { h, Card, Row, Label, Big, T, Btn, Chip, Field, Msg, Gap, Spin } from './ui';
 import { api, memo } from './api';
 import InstrumentPicker, { loadInstruments } from './picker';
-import { num, money, px, bucketLabel, cycleNet, gridCapital } from './logic';
+import { num, money, px, bucketLabel, cycleNet, cyclesNet, gridCapital } from './logic';
 
 const DAYS = [['1', '1'], ['7', '7'], ['14', '14'], ['30', '30'], ['90', '3 months'], ['180', '6 months'], ['365', '12 months']];
 const PERS = [['5m', '5 min'], ['15m', '15 min'], ['hour', 'Hour'], ['day', 'Day']];
@@ -50,7 +50,7 @@ export default function Analyze({ symbols, names }) {
   const contract = known || num(lotSize) || null;
   const lots = Math.max(1, Math.round(num(orderSize, 1)));
   const e = rep && contract ? { cycles: rep.cycles } : null;
-  const net = e ? e.cycles * lots * cycleNet(num(size), rep.last, contract) : null;
+  const net = e ? (rep.cycle_vol !== undefined ? cyclesNet({ cycles: e.cycles, vol: rep.cycle_vol, lotsPerLevel: lots, step: num(size), contract }) : e.cycles * lots * cycleNet(num(size), rep.last, contract)) : null;
   const maxLots = rep ? rep.max_lots * lots : 0;
   const maxCap = rep && contract ? gridCapital({ anchor: rep.anchor, step: num(size), lots: rep.max_lots, contract, lotsPerLevel: lots }) : 0;
   const rows = rep ? rep.buckets.slice(-40) : [];

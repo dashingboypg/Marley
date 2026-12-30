@@ -5,7 +5,7 @@ import { h, Card, Row, Label, Big, T, Btn, Chip, Field, Msg, Gap, Dot, Progress,
 import { api, memo } from './api';
 import InstrumentPicker from './picker';
 import DailyCard from './daily';
-import { num, money, signed, px, cycleNet, freeLots, buyLevels, risk, dueNow, calcCapital, daysAtPace, span } from './logic';
+import { num, money, signed, px, cycleNet, sellOutTotal, freeLots, buyLevels, risk, dueNow, calcCapital, daysAtPace, span } from './logic';
 
 const FIELDS = [
   ['Step', 'Buy step (price gap between lots)', 'Each lot is bought this far below the last one.'],
@@ -16,6 +16,7 @@ const FIELDS = [
   ['Max_Open_Orders', 'Max open orders', 'Delta allows only so many open orders at once.'],
   ['Order_Range_Pct', 'Order range % (0 = all)', 'Only orders within this % of the price stay on Delta.'],
   ['Floor_Price', 'Floor price (blank = none)', 'The bot never buys below this price.'],
+  ['Stop_After_Lots', 'Stop when sold out, after holding >= ___ lots', 'Blank = never stops by itself. After it has held this many lots at once, it cancels all orders and stops once it holds none and the price is back at the top of the grid. Applies when the bot restarts.'],
 ];
 const SETUP_KEYS = ['Symbol', 'Step', 'Max_Position', 'Leverage'];
 
@@ -126,6 +127,8 @@ export default function Bot({ names, selected, setSelected, row, act, busy, refr
   const running = info ? info.running : row && row.running;
   const setupNeeded = (info && info.setup_needed) || [];
   const hasRecord = !!(info && info.state);
+  const nowTotal = st && dl && dl.upl !== null && dl.upl !== undefined ? st.net + dl.upl : null;          // banked + open P&L, as Delta shows it
+  const outTotal = st && contract ? sellOutTotal({ net: st.net, lots: recLots, contract }) : null;     // when every held lot sells at its sell price
 
   return h(ScrollView, {
     style: { flex: 1 }, contentContainerStyle: { padding: PAD }, keyboardShouldPersistTaps: 'handled',
@@ -159,6 +162,14 @@ export default function Bot({ names, selected, setSelected, row, act, busy, refr
             : h(Btn, { title: setupNeeded.length ? 'Finish setup first' : 'Start', kind: 'good', onPress: () => act(name, 'start').then(load), disabled: !!busy[name] || setupNeeded.length > 0, style: { flex: 1 } }),
           h(Gap, { n: 8 }),
           h(Btn, { title: 'Restart', kind: 'ghost', onPress: () => act(name, 'restart').then(load), disabled: !!busy[name] || setupNeeded.length > 0, style: { flex: 1 } }))),
+
+      st && (nowTotal !== null || outTotal !== null) ? h(Card, null,
+        h(Label, null, 'Where you stand'),
+        h(Gap, { n: 8 }),
+        h(Row, null,
+          h(Stat, { label: 'Now (banked + open P&L)', value: nowTotal === null ? '-' : signed(nowTotal), color: nowTotal !== null && nowTotal < 0 ? C.red : C.green }),
+          h(Stat, { label: 'When the grid sells out', value: outTotal === null ? '-' : signed(outTotal), color: outTotal !== null && outTotal < 0 ? C.red : C.green })),
+        h(T, { color: C.dim, size: 12, style: { marginTop: 8 } }, 'The second number is what you have when every held lot sells at its own sell price, after fees.')) : null,
 
       setupNeeded.length ? h(Card, { style: { borderColor: C.amber } },
         h(Label, { style: { color: C.amber } }, 'Finish setup'),

@@ -726,3 +726,23 @@ def test_new_bot_leverage_falls_back_to_the_accounts_other_bots():
     sec.d["BhavuSNXX"] = {"API_Key": sec.d["BhavuSox"]["API_Key"], "API_Secret": sec.d["BhavuSox"]["API_Secret"], "Symbol": "SNXXBUSD"}
     _, h = login(c)
     assert c.get("/api/bots/BhavuSNXX/plan", headers=h).get_json()["leverage"] == 4.5
+
+
+def test_simulated_cycle_prices_add_up_for_fees():
+    # 3 levels bought at 99, 98, 97 and sold at 100, 99, 98: buy + sell prices add to 591
+    sim = m.simulate_grid([(0, 100, 100, 100, 100), (60, 100, 100, 96.5, 96.5), (120, 96.5, 100.5, 96.5, 100.5)], 1.0, 3600)
+    assert sim["cycles"] == 3 and abs(sim["cycle_vol"] - 591) < 1e-9
+
+
+def test_stop_after_lots_and_top_price_are_saved_or_blank():
+    c, sec, _ = setup()
+    _, h = login(c)
+    r = c.put("/api/bots/BhavuSox/settings", headers=h, json={"settings": {"Stop_After_Lots": "20", "Top_Price": "170"}})
+    assert r.status_code == 200, r.get_json()
+    s = c.get("/api/bots/BhavuSox/settings", headers=h).get_json()["settings"]
+    assert s["Stop_After_Lots"] == "20" and s["Top_Price"] == "170"
+    r = c.put("/api/bots/BhavuSox/settings", headers=h, json={"settings": {"Stop_After_Lots": "", "Top_Price": ""}})
+    assert r.status_code == 200
+    s = c.get("/api/bots/BhavuSox/settings", headers=h).get_json()["settings"]
+    assert s["Stop_After_Lots"] == "" and s["Top_Price"] == ""
+    assert c.put("/api/bots/BhavuSox/settings", headers=h, json={"settings": {"Stop_After_Lots": "0"}}).status_code == 400

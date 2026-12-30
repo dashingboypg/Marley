@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { num, dayLabel, money, signed, px, cycleNet, freeLots, ladderTable, buyLevels, risk, gridCapital, calcCapital, planRange, moneyLeft, onePassProfit, cyclesProfit, daysAtPace, span, dueNow, ago, bucketLabel, marginFor } from './app_logic.js';
+import { num, dayLabel, money, signed, px, cycleNet, freeLots, ladderTable, buyLevels, risk, gridCapital, calcCapital, planRange, moneyLeft, onePassProfit, cyclesProfit, daysAtPace, span, dueNow, ago, bucketLabel, marginFor, sellOutTotal, cyclesNet, FEE_RATE } from './app_logic.js';
 
 assert.equal(num('1,234.5'), 1234.5); assert.equal(num('abc', 7), 7); assert.equal(num(null), null);
 assert.equal(money(-3.456), '-$3.46'); assert.equal(signed(2), '+$2.00'); assert.equal(signed(-0.1), '-$0.10');
@@ -84,4 +84,13 @@ assert.equal(dueNow([[10, 9]], null), 0);
 
 assert.equal(ago(30), 'just now'); assert.equal(ago(600), '10 min'); assert.equal(ago(7200), '2 h'); assert.equal(ago(400000), '5 d');
 assert.equal(bucketLabel(0, 'hour'), '05:30'); assert.equal(bucketLabel(0, 'day'), '01/01');
+// sells-out total: banked 10 + two held lots (buy 9 sell 10, buy 8 sell 9) at lot size 0.1, fees on both legs
+{
+  const want = 10 + 2 * 1 * 0.1 - (10 + 9 + 9 + 8) * 0.1 * FEE_RATE;
+  assert.ok(Math.abs(sellOutTotal({ net: 10, lots: [[10, 9], [9, 8]], contract: 0.1 }) - want) < 1e-9);
+  assert.equal(sellOutTotal({ net: 10, lots: [], contract: 0.1 }), 10);
+  assert.equal(sellOutTotal({ net: null, lots: [], contract: 0.1 }), null);
+  // fees at the prices really traded: 3 cycles of step 1, buy+sell prices adding to 591, lot size 0.1
+  assert.ok(Math.abs(cyclesNet({ cycles: 3, vol: 591, lotsPerLevel: 1, step: 1, contract: 0.1 }) - (3 * 0.1 - 591 * 0.1 * FEE_RATE)) < 1e-9);
+}
 console.log('logic ok');

@@ -145,8 +145,10 @@ def _flt(lo=None, hi=None, allow_blank=False):
     return f
 
 
-def _int(lo, hi):
+def _int(lo, hi, allow_blank=False):
     def f(v):
+        if allow_blank and str(v).strip().lower() in ("", "none"):
+            return ""
         x = int(float(v))
         if x < lo or x > hi:
             raise ValueError(f"must be between {lo} and {hi}")
@@ -180,6 +182,8 @@ EDITABLE = {
     "Order_Range_Pct": _flt(0, 100),
     "Compound": _bool,
     "Floor_Price": _flt(0, 1e9, allow_blank=True),
+    "Top_Price": _flt(0, 1e9, allow_blank=True),            # where the grid starts; "stop when sold out" waits for it
+    "Stop_After_Lots": _int(1, 100000, allow_blank=True),   # blank = the bot never stops by itself
     "Leverage": _flt(1, 200),
 }
 STOPPED_ONLY = {"Symbol", "Leverage"}              # cannot be changed while the bot is running
@@ -475,6 +479,7 @@ def simulate_grid(candles, size: float, bucket: int, anchor: Optional[float] = N
     eps = 1e-9
     anchor = candles[0][1] if anchor is None else anchor
     m = peak = cycles = 0
+    vol = 0.0                                              # buy price + sell price, added up over every finished cycle (for fees)
     out, cur, n = [], None, 0
     for t, o, h, l, c in candles:
         b = t - t % bucket
@@ -497,10 +502,11 @@ def simulate_grid(candles, size: float, bucket: int, anchor: Optional[float] = N
                 if keep < m:
                     n += m - keep
                     cycles += m - keep
+                    vol += (m - keep) * 2 * anchor - size * (m * m - keep * keep)
                     m = keep
     if cur is not None:
         out.append([cur, n])
-    return {"buckets": out, "cycles": cycles, "max_lots": peak, "held_end": m, "anchor": anchor}
+    return {"buckets": out, "cycles": cycles, "max_lots": peak, "held_end": m, "anchor": anchor, "cycle_vol": vol}
 
 
 def moves_report(candles, size: float, bucket: int, keep_buckets: int = 60) -> dict:
@@ -509,7 +515,7 @@ def moves_report(candles, size: float, bucket: int, keep_buckets: int = 60) -> d
     hi = max(c[2] for c in candles)
     lo = min(c[3] for c in candles)
     return {"moves": sum(r[1] for r in rows), "cycles": sim["cycles"], "max_lots": sim["max_lots"],
-            "held_end": sim["held_end"], "anchor": sim["anchor"], "high": hi, "low": lo,
+            "held_end": sim["held_end"], "anchor": sim["anchor"], "cycle_vol": round(sim["cycle_vol"], 4), "high": hi, "low": lo,
             "range_pct": round(100 * (hi - lo) / lo, 2) if lo else None,
             "first": candles[0][1], "last": candles[-1][4], "buckets": rows[-keep_buckets:]}
 

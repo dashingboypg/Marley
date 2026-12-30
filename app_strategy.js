@@ -21,7 +21,7 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
   const [chosen, setChosen] = useState('');                      // instrument picked here (new bot, or a bot with none yet)
   const [ctx, setCtx] = useState(null);
   const [ctxErr, setCtxErr] = useState('');
-  const [f, setF] = useState({ top: '', bottom: '', step: '', lots: '1', lev: '', cap: '', reserve: '', balance: '' });
+  const [f, setF] = useState({ top: '', bottom: '', step: '', lots: '1', lev: '', cap: '', stop: '', reserve: '', balance: '' });
   const [rep, setRep] = useState({});                            // past-candle replays, by days
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
@@ -116,7 +116,7 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
         await refreshBots();
       }
       if (running) { setMsg({ kind: 'info', text: 'Stopping the bot...' }); await api.stop(name); didStop = true; }
-      const settings = { Step: fix(step), Counter_Step: fix(step), Order_Size: String(lotsPer), Max_Position: String(maxPos), Leverage: String(lev), Floor_Price: fix(bottomUsed) };
+      const settings = { Step: fix(step), Counter_Step: fix(step), Order_Size: String(lotsPer), Max_Position: String(maxPos), Leverage: String(lev), Floor_Price: fix(bottomUsed), Top_Price: f.top !== '' ? fix(top) : '', Stop_After_Lots: f.stop !== '' ? String(Math.max(1, Math.round(num(f.stop, 1)))) : '' };
       if (!isNew && !ownSymbol && symbol) settings.Symbol = symbol;
       await api.saveSettings(name, settings);
       await api.start(name);
@@ -169,6 +169,7 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
         h(Row, null,
           h(View, { style: { flex: 1, marginRight: 8 } }, h(Field, { label: 'Leverage', value: f.lev, placeholder: levHint ? `${levHint}x` : '', onChangeText: (v) => set('lev', v), keyboard: 'decimal-pad' })),
           h(View, { style: { flex: 1 } }, h(Field, { label: 'Max capital (blank = whole range)', value: f.cap, onChangeText: (v) => set('cap', v), keyboard: 'decimal-pad' }))),
+        h(Field, { label: 'Stop when sold out, after holding >= ___ lots', value: f.stop, placeholder: 'blank = never stops', onChangeText: (v) => set('stop', v), keyboard: 'numeric' }),
         h(T, { color: C.dim, size: 12 }, 'The bot buys from the current price downward. Top is used for the estimates; the bottom becomes its floor price.')),
 
       plan ? h(Card, null,
