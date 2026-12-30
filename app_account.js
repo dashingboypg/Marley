@@ -90,7 +90,7 @@ function Invites() {
   }
   async function copy() {
     const days = Math.max(1, Math.round((code.expires * 1000 - Date.now()) / 86400000));
-    try { await Clipboard.setStringAsync(`Marley and Me invite code: ${code.code} (works once, valid ${days} days)`); setCopied(true); } catch (e) {}
+    try { await Clipboard.setStringAsync(`Meryl invite code: ${code.code} (works once, valid ${days} days)`); setCopied(true); } catch (e) {}
   }
   const when = (t) => new Date(t * 1000).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
 

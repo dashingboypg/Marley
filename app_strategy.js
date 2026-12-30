@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { View, ScrollView, Alert } from 'react-native';
+import { View, ScrollView, Alert, Modal } from 'react-native';
 import { C, PAD } from './theme';
 import { h, Card, Row, Label, Big, T, Btn, Chip, Field, Msg, Gap, Spin } from './ui';
 import { api, memo } from './api';
@@ -16,7 +16,8 @@ function Stat({ label, value, color }) {
 export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
   const [target, setTarget] = useState(names[0] || NEW);
   const [from, setFrom] = useState(names[0] || '');            // new bot: reuse this account's keys
-  const [label, setLabel] = useState('');
+  const [label, setLabel] = useState('');                    // name of a new bot, asked only when starting it
+  const [naming, setNaming] = useState(false);
   const [chosen, setChosen] = useState('');                      // instrument picked here (new bot, or a bot with none yet)
   const [ctx, setCtx] = useState(null);
   const [ctxErr, setCtxErr] = useState('');
@@ -49,11 +50,13 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
   const price = ctx && ctx.price ? ctx.price : null;
   const contract = (ctx && ctx.contract_value) || (symbol && memo.contract[symbol]) || null;
   const val = (k, d) => (f[k] !== '' ? f[k] : d);
-  const top = num(val('top', price ? fix(Math.round(price * 100) / 100) : ''));
+  const priceHint = price ? fix(Math.round(price * 100) / 100) : '';             // shown faintly in the Top field; a cleared field stays blank
+  const levHint = ctx && ctx.leverage ? String(ctx.leverage) : '';
+  const top = num(val('top', priceHint));
   const bottom = num(f.bottom);
   const step = num(f.step);
   const lotsPer = Math.max(1, Math.round(num(f.lots, 1)));
-  const lev = num(val('lev', ctx && !isNew ? String(ctx.leverage) : ''));
+  const lev = num(val('lev', levHint));
   const maxCap = num(f.cap, 0);
   const plan = contract && top && bottom && step && lev ? planRange({ top, bottom, step, lotsPerLevel: lotsPer, contract, leverage: lev, maxCapital: maxCap }) : null;
 
@@ -82,11 +85,13 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
   }, [symbol, levels, step, top]);
 
   const running = !isNew && ((row && row.running) || (ctx && ctx.running));
-  const ready = plan && plan.fits && plan.levels >= 1 && (!isNew || (label.trim() && symbol && from)) && symbol;
+  const ready = plan && plan.fits && plan.levels >= 1 && (!isNew || (symbol && from)) && symbol;
   const bottomUsed = plan ? plan.bottomUsed : null;
   const maxPos = plan ? plan.levels * lotsPer : 0;
 
-  function confirm() {
+  function confirm(nameArg) {
+    const nm = typeof nameArg === 'string' ? nameArg.trim() : '';
+    if (isNew && !nm) { setNaming(true); return; }                         // a new bot gets its name only now
     const lines = [
       `Instrument: ${symbol}`,
       `Buy from ${px(top)} down to ${px(bottomUsed)} (${plan.levels} levels)`,
@@ -97,16 +102,16 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
     ];
     if (left !== null && left < 0) lines.push(`WARNING: the account is short by about ${money(-left, 0)}.`);
     if (price && Math.abs(top - price) > step) lines.push(`The bot starts from the current price ${px(price)}, not from ${px(top)}.`);
-    Alert.alert(isNew ? `Create ${label.trim()} and start?` : running ? `Stop, apply and restart ${target}?` : `Save and start ${target}?`, lines.join('\n'),
-      [{ text: 'Cancel', style: 'cancel' }, { text: running ? 'Stop, apply and restart' : 'Save and start', onPress: go }]);
+    Alert.alert(isNew ? `Create ${nm} and start?` : running ? `Stop, apply and restart ${target}?` : `Save and start ${target}?`, lines.join('\n'),
+      [{ text: 'Cancel', style: 'cancel' }, { text: running ? 'Stop, apply and restart' : isNew ? 'Create and start' : 'Save and start', onPress: () => go(nm) }]);
   }
 
-  async function go() {
+  async function go(nm) {
     setBusy(true); setMsg(null);
     let name = target, didStop = false;
     try {
       if (isNew) {
-        const r = await api.cloneAccount(from, label.trim(), symbol);
+        const r = await api.cloneAccount(from, nm, symbol);
         name = r.name;
         await refreshBots();
       }
@@ -133,7 +138,7 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
   };
   const e30 = est(r30, 30), e365 = est(r365, 365);
 
-  return h(ScrollView, { style: { flex: 1 }, contentContainerStyle: { padding: PAD }, keyboardShouldPersistTaps: 'handled' },
+  return h(View, { style: { flex: 1 } }, h(ScrollView, { style: { flex: 1 }, contentContainerStyle: { padding: PAD }, keyboardShouldPersistTaps: 'handled' },
     h(Card, null,
       h(Label, null, 'Plan a strategy for'),
       h(Gap, { n: 8 }),
@@ -144,7 +149,6 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
         h(Label, { style: { marginBottom: 6 } }, 'On the Delta account of'),
         h(Row, { style: { flexWrap: 'wrap' } }, names.map((n) => h(Chip, { key: n, title: n, on: n === from, onPress: () => setFrom(n) }))),
         h(T, { color: C.dim, size: 12, style: { marginBottom: 10 } }, 'The keys are copied on the server and never shown. Two bots on one account must trade different instruments.'),
-        h(Field, { label: 'Name for the new bot (letters and digits)', value: label, onChangeText: setLabel }),
         h(InstrumentPicker, { label: 'Instrument', value: chosen, onChange: setChosen, mine: bots.map((b) => b.state && b.state.symbol).filter(Boolean) }))
         : ctx && !ownSymbol ? h(InstrumentPicker, { label: 'Instrument (this bot has none yet)', value: chosen, onChange: setChosen }) : null,
       !isNew && ownSymbol ? h(T, { color: C.dim, style: { marginTop: 4 } }, `${target} trades ${ownSymbol}.`) : null,
@@ -157,13 +161,13 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
         h(Label, null, 'Buy range'),
         h(Gap, { n: 6 }),
         h(Row, null,
-          h(View, { style: { flex: 1, marginRight: 8 } }, h(Field, { label: 'Top price', value: val('top', price ? fix(Math.round(price * 100) / 100) : ''), onChangeText: (v) => set('top', v), keyboard: 'decimal-pad' })),
+          h(View, { style: { flex: 1, marginRight: 8 } }, h(Field, { label: 'Top price', value: f.top, placeholder: priceHint ? `now ${priceHint}` : '', onChangeText: (v) => set('top', v), keyboard: 'decimal-pad' })),
           h(View, { style: { flex: 1 } }, h(Field, { label: 'Bottom price', value: f.bottom, onChangeText: (v) => set('bottom', v), keyboard: 'decimal-pad' }))),
         h(Row, null,
           h(View, { style: { flex: 1, marginRight: 8 } }, h(Field, { label: 'Step (move size)', value: f.step, onChangeText: (v) => set('step', v), keyboard: 'decimal-pad' })),
           h(View, { style: { flex: 1 } }, h(Field, { label: 'Lots per level', value: f.lots, onChangeText: (v) => set('lots', v), keyboard: 'numeric' }))),
         h(Row, null,
-          h(View, { style: { flex: 1, marginRight: 8 } }, h(Field, { label: 'Leverage', value: val('lev', ctx && !isNew ? String(ctx.leverage) : ''), onChangeText: (v) => set('lev', v), keyboard: 'decimal-pad' })),
+          h(View, { style: { flex: 1, marginRight: 8 } }, h(Field, { label: 'Leverage', value: f.lev, placeholder: levHint ? `${levHint}x` : '', onChangeText: (v) => set('lev', v), keyboard: 'decimal-pad' })),
           h(View, { style: { flex: 1 } }, h(Field, { label: 'Max capital (blank = whole range)', value: f.cap, onChangeText: (v) => set('cap', v), keyboard: 'decimal-pad' }))),
         h(T, { color: C.dim, size: 12 }, 'The bot buys from the current price downward. Top is used for the estimates; the bottom becomes its floor price.')),
 
@@ -223,5 +227,24 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
           `Saves Step ${f.step || '-'}, ${lotsPer} lot${lotsPer === 1 ? '' : 's'} per level, Max position ${maxPos}, Floor ${px(bottomUsed)} and Leverage ${lev}, then starts the bot.`),
         running ? h(Msg, null, `${target} is running. One tap stops it (its orders are cancelled), applies this plan and starts it again.`) : null,
         h(Msg, { kind: msg && msg.kind }, msg && msg.text),
-        h(Btn, { title: busy ? 'Working...' : isNew ? 'Create and start' : running ? 'Stop, apply and restart' : 'Save and start', kind: running ? 'danger' : 'good', onPress: confirm, disabled: !ready || busy })) : null) : null);
+        h(Btn, { title: busy ? 'Working...' : isNew ? 'Create and start' : running ? 'Stop, apply and restart' : 'Save and start', kind: running ? 'danger' : 'good', onPress: () => confirm(), disabled: !ready || busy })) : null) : null),
+    h(NameModal, { open: naming, value: label, onChange: setLabel, onCancel: () => setNaming(false), onOk: (n) => { setNaming(false); confirm(n); } }));
+}
+
+// Asked once, when a new bot is about to be created: what to call it.
+function NameModal({ open, value, onChange, onCancel, onOk }) {
+  const [err, setErr] = useState('');
+  const ok = () => {
+    const n = String(value || '').trim();
+    if (!/^[A-Za-z0-9]{2,24}$/.test(n)) { setErr('Use 2 to 24 letters and digits, no spaces.'); return; }
+    setErr(''); onOk(n);
+  };
+  return h(Modal, { visible: open, transparent: true, animationType: 'fade', onRequestClose: onCancel },
+    h(View, { style: { flex: 1, backgroundColor: '#000000bb', justifyContent: 'center', padding: PAD } },
+      h(Card, null,
+        h(Label, null, 'Name the new bot'),
+        h(T, { color: C.dim, size: 13, style: { marginVertical: 6 } }, 'Letters and digits only, for example BhavuETH. You can see it by this name everywhere in the app.'),
+        h(Field, { label: 'Name', value, onChangeText: onChange, placeholder: 'BhavuETH', autoCap: 'words' }),
+        err ? h(Msg, { kind: 'error' }, err) : null,
+        h(Row, null, h(Btn, { title: 'Cancel', kind: 'ghost', onPress: onCancel, style: { flex: 1 } }), h(Gap, { n: 8 }), h(Btn, { title: 'Continue', kind: 'good', onPress: ok, style: { flex: 1 } })))));
 }

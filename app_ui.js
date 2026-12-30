@@ -67,3 +67,35 @@ export function Progress({ percent, color }) {
 }
 
 export function Spin() { return h(ActivityIndicator, { color: C.sky, style: { margin: 24 } }); }
+
+// ---- small icons drawn with plain views (no icon library, no emoji)
+export function Icon({ name, color = '#8ea0bd', size = 26 }) {
+  const u = size / 26;
+  const box = (st, ch) => h(View, { style: st }, ch);
+  if (name === 'user') {
+    return box({ width: size, height: size, borderRadius: size / 2, borderWidth: 2 * u, borderColor: color, overflow: 'hidden', alignItems: 'center' },
+      [h(View, { key: 'h', style: { width: 9 * u, height: 9 * u, borderRadius: 5 * u, backgroundColor: color, marginTop: 4 * u } }),
+        h(View, { key: 's', style: { width: 18 * u, height: 12 * u, borderRadius: 9 * u, backgroundColor: color, marginTop: 2 * u } })]);
+  }
+  if (name === 'bell') {
+    return box({ width: size, height: size, alignItems: 'center', justifyContent: 'center' },
+      [h(View, { key: 'b', style: { width: 17 * u, height: 15 * u, borderTopLeftRadius: 9 * u, borderTopRightRadius: 9 * u, backgroundColor: color } }),
+        h(View, { key: 'l', style: { width: 22 * u, height: 3 * u, borderRadius: 2 * u, backgroundColor: color } }),
+        h(View, { key: 'c', style: { width: 6 * u, height: 4 * u, borderBottomLeftRadius: 4 * u, borderBottomRightRadius: 4 * u, backgroundColor: color, marginTop: 1 * u } })]);
+  }
+  if (name === 'ladder') {                                           // the bot: grid levels
+    return box({ width: size, height: size, alignItems: 'center', justifyContent: 'center' },
+      [8, 14, 20, 26].map((w, i) => h(View, { key: i, style: { width: w * u, height: 4 * u, borderRadius: 2 * u, backgroundColor: color, marginTop: i ? 3 * u : 0 } }))); 
+  }
+  if (name === 'target') {                                           // the strategy
+    return box({ width: size, height: size, borderRadius: size / 2, borderWidth: 3 * u, borderColor: color, alignItems: 'center', justifyContent: 'center' },
+      box({ width: 12 * u, height: 12 * u, borderRadius: 6 * u, borderWidth: 3 * u, borderColor: color, alignItems: 'center', justifyContent: 'center' },
+        h(View, { style: { width: 3 * u, height: 3 * u, borderRadius: 2 * u, backgroundColor: color } })));
+  }
+  if (name === 'bars') {                                             // analyze
+    return box({ width: size, height: size, flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' },
+      [12, 22, 16].map((hh, i) => h(View, { key: i, style: { width: 6 * u, height: hh * u, borderRadius: 2 * u, backgroundColor: color } })));
+  }
+  if (name === 'back') return h(Text, { style: { color, fontSize: size * 1.5, lineHeight: size * 1.5, marginTop: -4 } }, '\u2039');
+  return null;
+}

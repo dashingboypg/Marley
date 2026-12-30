@@ -1,4 +1,4 @@
-// Pure helpers for the Marley and Me app. No React in here, so they can be tested with plain node.
+// Pure helpers for the Meryl app. No React in here, so they can be tested with plain node.
 
 export const FEE_RATE = 0.0002 * 1.18;      // 0.02% maker + 18% GST, per side (same as the bot)
 

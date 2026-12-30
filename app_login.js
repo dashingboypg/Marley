@@ -32,7 +32,7 @@ export default function Login({ onLogin }) {
 
   const up = mode === 'up';
   return h(ScrollView, { style: { flex: 1, backgroundColor: C.bg }, contentContainerStyle: { padding: 24, paddingTop: 70 }, keyboardShouldPersistTaps: 'handled' },
-    h(Big, { color: C.sky }, 'Marley and Me'),
+    h(Big, { color: C.sky }, 'Meryl'),
     h(T, { color: C.dim, style: { marginBottom: 26, marginTop: 4 } }, up ? 'Create your account with an invite code.' : 'Your trading bots, in your pocket.'),
     h(Msg, { kind: 'error' }, err),
     up ? h(Field, { label: 'Invite code', value: code, onChangeText: setCode, autoCap: 'characters', placeholder: 'XXXXX-XXXXX' }) : null,

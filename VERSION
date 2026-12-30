@@ -1,3 +1,3 @@
-Marley build 2026-12-29g (settings in files, one keys-only secret per account; stop-apply-restart; low-money warning; profit per day)
+Meryl build 2026-12-30a (renamed Meryl, new icon, no bottom bar, Delta-style Home with live Delta numbers, Progress, cycle-count check, name asked at start)
 bot: clean start rebuilds grid; strict secret rows; plain-words Delta errors; held lots sell just above the price (no cost floor)
 app: grid-replay moves, 3/6/12 month look-back, capital calculator, live Delta view, invite sign-up, instrument picker

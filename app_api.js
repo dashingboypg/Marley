@@ -63,6 +63,8 @@ export const api = {
   daily: (days) => call('GET', `/api/daily?days=${enc(days)}`),
   dailyBot: (name, days) => call('GET', `/api/bots/${enc(name)}/daily?days=${enc(days)}`),
   money: () => call('GET', '/api/accounts/money'),
+  home: () => call('GET', '/api/home'),
+  check: (name) => call('GET', `/api/bots/${enc(name)}/check`),
   password: (oldPw, newPw) => call('POST', '/api/password', { old: oldPw, new: newPw }),
   addAccount: (b) => call('POST', '/api/accounts', b),
   removeAccount: (name) => call('DELETE', `/api/accounts/${enc(name)}`, { confirm: name }),

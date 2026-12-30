@@ -235,7 +235,8 @@ def real_delta_view(api_key: str, api_secret: str, symbol: str) -> dict:
     """What Delta really holds for this account and symbol: long lots, average entry and open orders (read only)."""
     from delta_adapter import DeltaClient
     c = DeltaClient(api_key, api_secret, PROD)
-    pid = int(c.request("GET", f"/v2/products/{symbol}")["result"]["id"])
+    prod = c.request("GET", f"/v2/products/{symbol}")["result"]
+    pid = int(prod["id"])
     pos = c.request("GET", "/v2/positions", {"product_id": pid})["result"]
     if isinstance(pos, list):
         pos = next((r for r in pos if int(r.get("product_id", pid)) == pid), {}) or {}
@@ -245,7 +246,38 @@ def real_delta_view(api_key: str, api_secret: str, symbol: str) -> dict:
     res = c.request("GET", "/v2/orders", {"product_ids": pid, "states": "open,pending", "page_size": 100})["result"]
     buys = sorted((float(o["limit_price"]) for o in res if o.get("side") == "buy" and o.get("limit_price")), reverse=True)
     sells = sorted(float(o["limit_price"]) for o in res if o.get("side") == "sell" and o.get("limit_price"))
-    return {"lots": lots, "entry": round(entry, 6), "buys": buys, "sells": sells}
+    upl, mark = None, None
+    if lots:                                              # open profit and loss the way Delta shows it: at the mark price
+        try:
+            mark = float(c.request("GET", f"/v2/tickers/{symbol}")["result"]["mark_price"])
+            upl = round(lots * float(prod["contract_value"]) * (mark - entry), 4)
+        except Exception:
+            upl = None
+    return {"lots": lots, "entry": round(entry, 6), "buys": buys, "sells": sells, "upl": upl, "mark": mark}
+
+
+def real_fills(api_key: str, api_secret: str, symbol: str, since_ts: float) -> dict:
+    """Lots Delta says were bought and sold on this symbol since a time (read only)."""
+    from delta_adapter import DeltaClient
+    c = DeltaClient(api_key, api_secret, PROD)
+    pid = int(c.request("GET", f"/v2/products/{symbol}")["result"]["id"])
+    buys = sells = 0
+    after = None
+    for _ in range(40):
+        q = {"product_ids": pid, "start_time": int(since_ts * 1_000_000), "page_size": 200}
+        if after:
+            q["after"] = after
+        j = c.request("GET", "/v2/fills", q)
+        for f in j.get("result") or []:
+            n = int(float(f.get("size") or 0))
+            if f.get("side") == "buy":
+                buys += n
+            elif f.get("side") == "sell":
+                sells += n
+        after = (j.get("meta") or {}).get("after")
+        if not after:
+            break
+    return {"buys": buys, "sells": sells}
 
 
 def plain_alert(text: str) -> str:
@@ -377,6 +409,7 @@ def record_daily(name: str, net: float, cycles: int, today: Optional[str] = None
         d = json.load(open(p))
     except (OSError, ValueError):
         d = {}
+    d.setdefault("_since", {}).setdefault(name, {"ts": time.time(), "net": net, "cycles": cycles})   # where the app's own counting starts
     days = d.setdefault(name, {})
     row = days.get(today)
     if row is None:
@@ -533,7 +566,8 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
                sign_key: Optional[str] = None, verify: Callable = verify_keys,
                symbol_ok: Callable = product_exists, contract: Callable = public_contract,
                instruments: Callable = public_instruments, restarting: Callable = service_restarting,
-               delta_view: Callable = real_delta_view, account_view: Callable = real_account_view) -> Flask:
+               delta_view: Callable = real_delta_view, account_view: Callable = real_account_view,
+               fills_view: Callable = real_fills) -> Flask:
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 32 * 1024
     ser = URLSafeTimedSerializer(sign_key or _signing_key(), salt="marley-login")
@@ -541,6 +575,7 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
     state = {"sec": BotStore(secrets_client, lambda: BASE) if secrets_client is not None else None, "inst": (0, [])}
     setup_cache: Dict[str, tuple] = {}                   # bot -> (time, missing rows)
     money_cache: Dict[str, tuple] = {}                   # user -> (time, account money rows)
+    home_cache: Dict[str, tuple] = {}                    # user -> (time, home screen numbers from Delta)
 
     def sec():
         if state["sec"] is None:
@@ -1044,32 +1079,30 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
         days = min(max(int(request.args.get("days", "14") or 14), 1), 90)
         return jsonify(daily_list([name], days))
 
-    # ---- is there enough money on each Delta account for the bots running on it?
-    @app.get("/api/accounts/money")
-    @auth
-    def accounts_money():
-        hit = money_cache.get(g.name)
-        if hit and time.time() - hit[0] < 120:
-            return jsonify(hit[1])
+    # ---- money on each Delta account (and whether it covers the bots running on it)
+    def money_rows(only_running: bool) -> list:
         groups: Dict[str, list] = {}
         for n in g.user.get("bots", []):
             try:
                 d0 = {k.lower(): v for k, v in sec().get(n).items()}
             except Exception:
                 continue
-            if d0.get("api_key") and status_of(n) != "stopped":
+            if d0.get("api_key") and d0.get("api_secret"):
                 groups.setdefault(str(d0["api_key"]), []).append((n, d0))
         rows = []
         for key, members in groups.items():
             secret = str(members[0][1].get("api_secret", ""))
             row = {"account": members[0][0], "bots": [n for n, _ in members], "need": 0.0, "balance": None,
                    "available": None, "asset": None, "short": False, "shortfall": 0.0}
+            running = [(n, d0) for n, d0 in members if status_of(n) != "stopped"]
+            if only_running and not running:
+                continue
             try:
                 av = account_view(key, secret)
                 row.update({"balance": av["balance"], "available": av["available"], "asset": av.get("asset")})
             except Exception:
                 row["error"] = "Could not read the balance from Delta."
-            for n, d0 in members:
+            for n, d0 in running:
                 try:
                     row["need"] = round(row["need"] + need_of(n, d0, key, secret)[1]["keep"], 2)
                 except Exception:
@@ -1077,9 +1110,84 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
             if row["balance"] is not None and row["need"] > row["balance"]:
                 row["short"], row["shortfall"] = True, round(row["need"] - row["balance"], 2)
             rows.append(row)
-        out = {"accounts": rows}
+        return rows
+
+    @app.get("/api/accounts/money")
+    @auth
+    def accounts_money():
+        hit = money_cache.get(g.name)
+        if hit and time.time() - hit[0] < 120:
+            return jsonify(hit[1])
+        out = {"accounts": money_rows(True)}
         money_cache[g.name] = (time.time(), out)
         return jsonify(out)
+
+    # ---- the Home screen: what Delta itself shows (balance, open profit and loss, positions, orders), per bot and in total
+    @app.get("/api/home")
+    @auth
+    def home_data():
+        hit = home_cache.get(g.name)
+        if hit and time.time() - hit[0] < 20:
+            return jsonify(hit[1])
+        bots: Dict[str, dict] = {}
+        for n in g.user.get("bots", []):
+            try:
+                d0 = {k.lower(): v for k, v in sec().get(n).items()}
+            except Exception:
+                bots[n] = {"error": "Could not read this bot's settings."}
+                continue
+            sym = str(d0.get("symbol") or "").upper()
+            if not (sym and d0.get("api_key") and d0.get("api_secret")):
+                continue
+            try:
+                v = delta_view(str(d0["api_key"]), str(d0["api_secret"]), sym)
+                bots[n] = {"lots": v["lots"], "entry": v["entry"], "upl": v.get("upl"),
+                           "orders": len(v["buys"]) + len(v["sells"])}
+            except Exception:
+                bots[n] = {"error": "Could not read Delta."}
+        accounts = money_rows(False)
+        upls = [b["upl"] for b in bots.values() if b.get("upl") is not None]
+        out = {"accounts": accounts, "bots": bots, "low": [a for a in accounts if a["short"]],
+               "totals": {"balance": round(sum(a["balance"] for a in accounts if a["balance"] is not None), 2),
+                          "upl": round(sum(upls), 2) if upls else None,
+                          "positions": sum(1 for b in bots.values() if b.get("lots")),
+                          "orders": sum(b.get("orders", 0) for b in bots.values())}}
+        home_cache[g.name] = (time.time(), out)
+        return jsonify(out)
+
+    # ---- check the bot's cycle count against Delta's own fills, from the moment the server started counting
+    @app.get("/api/bots/<name>/check")
+    @auth
+    def check_count(name):
+        if not owned(name):
+            return err("no such bot", 404)
+        try:
+            low = {k.lower(): v for k, v in sec().get(name).items()}
+        except Exception as e:
+            return err(f"cannot read settings: {type(e).__name__}", 502)
+        sym = str(low.get("symbol") or "").upper()
+        led = read_ledger(name)
+        try:
+            base = json.load(open(os.path.join(API_DIR, "daily.json"))).get("_since", {}).get(name)
+        except (OSError, ValueError):
+            base = None
+        if not (sym and led and low.get("api_key") and low.get("api_secret")):
+            return err("nothing to check yet: the bot has no record", 400)
+        if not base:
+            record_daily(name, ledger_numbers(led)["net"], ledger_numbers(led)["cycles_done"])
+            return jsonify({"ok": None, "text": "Counting against Delta starts now. Check again after the bot has traded."})
+        counted = ledger_numbers(led)["cycles_done"] - int(base["cycles"])
+        try:
+            f = fills_view(str(low["api_key"]), str(low["api_secret"]), sym, float(base["ts"]))
+        except Exception:
+            return err("Could not read the fills from Delta. Try again in a minute.", 502)
+        since = time.strftime("%d %b %H:%M", time.gmtime(float(base["ts"]) + 19800))
+        ok = f["sells"] == counted
+        text = (f"Since {since}, the bot counted {counted} cycle{'s' if counted != 1 else ''} and Delta shows "
+                f"{f['sells']} lot{'s' if f['sells'] != 1 else ''} sold. " +
+                ("They match." if ok else "They differ. Manual trades on this instrument also show up here; "
+                                          "otherwise tell me and I will look into it."))
+        return jsonify({"ok": ok, "text": text, "counted": counted, "delta_sells": f["sells"], "delta_buys": f["buys"], "since": base["ts"]})
 
     # ---- strategy planner: money on the account, what the other bots on it may still need
     @app.get("/api/bots/<name>/plan")
@@ -1098,9 +1206,18 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
         new_bot = request.args.get("new") == "1"              # then this bot itself is one of the "others" on the account
         key, secret = str(low.get("api_key") or ""), str(low.get("api_secret") or "")
         try:
-            lev = float(low.get("leverage") or 1)
+            lev = float(low.get("leverage") or 0)
         except (TypeError, ValueError):
-            lev = 1.0
+            lev = 0.0
+        if lev <= 0:                                           # not set on this bot: use what the user's other bots on this account run
+            for o in g.user.get("bots", []):
+                try:
+                    od = {k.lower(): v for k, v in sec().get(o).items()}
+                    if od.get("api_key") == low.get("api_key") and float(od.get("leverage") or 0) > lev:
+                        lev = float(od["leverage"])
+                except Exception:
+                    pass
+        lev = lev if lev > 0 else 1.0
         out = {"name": name, "symbol": sym, "price": price(sym) if sym else None,
                "contract_value": contract(sym) if sym else None, "leverage": lev,
                "running": status_of(name) != "stopped", "account": None, "others": [], "others_total": 0.0}

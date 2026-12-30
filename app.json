@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Marley and Me",
+    "name": "Meryl",
     "slug": "marley-and-me",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -12,9 +12,11 @@
       "versionCode": 1,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#04070d"
+        "backgroundColor": "#06161c"
       }
     },
-    "plugins": ["expo-secure-store"]
+    "plugins": [
+      "expo-secure-store"
+    ]
   }
 }

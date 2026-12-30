@@ -32,10 +32,10 @@ class FakeSecrets:
         self.deleted = getattr(self, "deleted", []) + [n]
 
 
-FAKE_VIEW = {"lots": 92, "entry": 38.308, "buys": [39.1, 38.1], "sells": [40.1, 41.1, 42.1]}
+FAKE_VIEW = {"lots": 92, "entry": 38.308, "buys": [39.1, 38.1], "sells": [40.1, 41.1, 42.1], "upl": -5.91, "mark": 37.68}
 
 
-def setup(tmp_bots=("BhavuSox",), verify=None, active=lambda n: False, restarting=lambda n: False, view=None):
+def setup(tmp_bots=("BhavuSox",), verify=None, active=lambda n: False, restarting=lambda n: False, view=None, fills=None):
     try:
         os.remove(m._invites_path())
     except OSError:
@@ -48,7 +48,8 @@ def setup(tmp_bots=("BhavuSox",), verify=None, active=lambda n: False, restartin
                        active=active, price=lambda s: 35.6, sign_key="test-key",
                        verify=verify or (lambda k, s: (True, "")), symbol_ok=lambda s: s != "NOPE", contract=lambda s: 0.1,
                        restarting=restarting, delta_view=view or (lambda k, sec_, sym: dict(FAKE_VIEW)),
-                       account_view=lambda k, s_: {"asset": "USD", "balance": 500.0, "available": 420.0})
+                       account_view=lambda k, s_: {"asset": "USD", "balance": 500.0, "available": 420.0},
+                       fills_view=fills or (lambda k, s_, sym, ts: {"buys": 5, "sells": 3}))
     return app.test_client(), sec, calls
 
 
@@ -677,3 +678,51 @@ def test_money_warning_only_counts_running_bots():
     c2, _, _ = setup(active=lambda n: False)
     _, h2 = login(c2)
     assert c2.get("/api/accounts/money", headers=h2).get_json()["accounts"] == []      # nothing running: nothing to warn about
+
+
+def test_home_numbers_come_from_delta():
+    _fresh_base()
+    c, sec, _ = setup()
+    _, h = login(c)
+    j = c.get("/api/home", headers=h).get_json()
+    assert j["bots"]["BhavuSox"] == {"lots": 92, "entry": 38.308, "upl": -5.91, "orders": 5}
+    assert j["totals"] == {"balance": 500.0, "upl": -5.91, "positions": 1, "orders": 5}
+    assert len(j["accounts"]) == 1 and j["accounts"][0]["bots"] == ["BhavuSox"]       # stopped bots still show their Delta position
+
+
+def test_home_survives_delta_errors_per_bot():
+    _fresh_base()
+    def broken(k, s_, sym):
+        raise RuntimeError("down")
+    c, sec, _ = setup(view=broken)
+    _, h = login(c)
+    j = c.get("/api/home", headers=h).get_json()
+    assert j["bots"]["BhavuSox"] == {"error": "Could not read Delta."} and j["totals"]["upl"] is None
+
+
+def test_cycle_check_compares_with_delta_fills():
+    _fresh_base()
+    m.API_DIR = os.path.join(m.BASE, "state-api"); os.makedirs(m.API_DIR, exist_ok=True)
+    mk = lambda n: {"anchor": 40.0, "net": 1.0, "alerts": [], "obls": {str(i): {"price": 41.0, "done": True} for i in range(n)}}
+    c, sec, _ = setup(fills=lambda k, s_, sym, ts: {"buys": 4, "sells": 2})
+    _, h = login(c)
+    import glob
+    os.makedirs(m.state_dir("BhavuSox"), exist_ok=True)
+    put = lambda n: json.dump(mk(n), open(os.path.join(m.state_dir("BhavuSox"), "SOXLBUSD.ledger.json"), "w"))
+    put(10)
+    r = c.get("/api/bots/BhavuSox/check", headers=h).get_json()
+    assert r["ok"] is None                                                           # first time: starts counting
+    put(12)
+    r = c.get("/api/bots/BhavuSox/check", headers=h).get_json()
+    assert r["ok"] is True and r["counted"] == 2 and r["delta_sells"] == 2 and "match" in r["text"]
+    put(13)
+    assert c.get("/api/bots/BhavuSox/check", headers=h).get_json()["ok"] is False
+
+
+def test_new_bot_leverage_falls_back_to_the_accounts_other_bots():
+    _fresh_base()
+    c, sec, _ = setup(tmp_bots=("BhavuSox", "BhavuSNXX"))
+    sec.d["BhavuSox"]["Leverage"] = "4.5"
+    sec.d["BhavuSNXX"] = {"API_Key": sec.d["BhavuSox"]["API_Key"], "API_Secret": sec.d["BhavuSox"]["API_Secret"], "Symbol": "SNXXBUSD"}
+    _, h = login(c)
+    assert c.get("/api/bots/BhavuSNXX/plan", headers=h).get_json()["leverage"] == 4.5

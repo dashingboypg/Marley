@@ -1,6 +1,6 @@
 # Marley (Superbot)
 
-A long-only grid bot for Delta Exchange India, run on one EC2 server, plus the login server for the Marley and Me app.
+A long-only grid bot for Delta Exchange India, run on one EC2 server, plus the login server for the Meryl app.
 
 ## Update the server (the only routine you need)
 1. On GitHub, upload the changed files (they replace the old ones).

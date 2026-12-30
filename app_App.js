@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { View, Text, Pressable, Alert, StatusBar, ActivityIndicator } from 'react-native';
+import { View, Text, Pressable, Alert, StatusBar, ActivityIndicator, BackHandler } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as SecureStore from 'expo-secure-store';
 import { C } from './src/theme';
-import { h } from './src/ui';
+import { h, Icon } from './src/ui';
 import { api, setToken, setAuthFail } from './src/api';
 import Login from './src/login';
 import Home from './src/home';
@@ -14,7 +14,7 @@ import Alerts from './src/alerts';
 import Account from './src/account';
 
 const KEY = 'marley_session';
-const TABS = [['home', 'Home', '\u{1F3E0}'], ['bot', 'Bot', '\u{1F916}'], ['strategy', 'Strategy', '\u{1F3AF}'], ['analyze', 'Analyze', '\u{1F4CA}'], ['alerts', 'Alerts', '\u{1F514}'], ['account', 'Account', '\u{1F464}']];
+const TITLES = { home: 'Meryl', bot: 'Bot', strategy: 'Strategy', analyze: 'Analyze', alerts: 'Alerts', account: 'Account' };
 
 export default function App() {
   const [boot, setBoot] = useState(true);
@@ -97,24 +97,37 @@ function Main({ session, setSession }) {
     Alert.alert(ask[0], ask[1], [{ text: 'Cancel', style: 'cancel', onPress: resolve }, { text: 'Yes', style: action === 'start' ? 'default' : 'destructive', onPress: run }]);
   }), [refresh]);
 
+  // phone's back button: any screen goes back to Home, Home closes the app as usual
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => { if (tab !== 'home') { setTab('home'); return true; } return false; });
+    return () => sub.remove();
+  }, [tab]);
+
   const names = bots.map((b) => b.name);
+  const notices = bots.reduce((n, b) => n + ((b.state && b.state.alerts) || []).length, 0);
   const onKeysAdded = async (name) => { await refresh(); setSelected(name); setTab('bot'); };
   const symbols = [...new Set(bots.map((b) => b.state && b.state.symbol).filter(Boolean))];
   const openBot = (n) => { setSelected(n); setTab('bot'); };
   const row = bots.find((b) => b.name === (selected && names.includes(selected) ? selected : names[0]));
 
   let body;
-  if (tab === 'home') body = h(Home, { bots, error, loading, onRefresh: refresh, onOpen: openBot, act, busy });
+  if (tab === 'home') body = h(Home, { bots, error, loading, onRefresh: refresh, onOpen: openBot, act, busy, go: setTab });
   else if (tab === 'bot') body = h(Bot, { names, selected, setSelected, row, act, busy, refreshBots: refresh });
   else if (tab === 'strategy') body = h(Strategy, { names, bots, refreshBots: refresh, onOpenBot: openBot });
   else if (tab === 'analyze') body = h(Analyze, { symbols, names });
   else if (tab === 'alerts') body = h(Alerts, { names });
   else body = h(Account, { username: session.username, admin: session.admin, bots, onToken, onLogout: logout, onChanged: refresh, onKeysAdded });
 
+  const barBtn = { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' };
   return h(View, { style: { flex: 1 } },
-    h(View, { style: { flex: 1 } }, body),
-    h(View, { style: { flexDirection: 'row', borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.card } },
-      TABS.map(([k, t, icon]) => h(Pressable, { key: k, onPress: () => setTab(k), style: { flex: 1, paddingVertical: 8, alignItems: 'center' } },
-        h(Text, { style: { fontSize: 20, opacity: tab === k ? 1 : 0.45 } }, icon),
-        h(Text, { style: { color: tab === k ? C.sky : C.dim, fontWeight: tab === k ? '700' : '500', fontSize: 11, marginTop: 2 } }, t)))));
+    h(View, { style: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 8, paddingTop: 4, paddingBottom: 2 } },
+      tab === 'home'
+        ? h(Pressable, { onPress: () => setTab('account'), style: barBtn, accessibilityLabel: 'Account' }, h(Icon, { name: 'user', color: C.text, size: 28 }))
+        : h(Pressable, { onPress: () => setTab('home'), style: barBtn, accessibilityLabel: 'Back' }, h(Icon, { name: 'back', color: C.text, size: 26 })),
+      h(Text, { style: { color: C.text, fontSize: 18, fontWeight: '700', letterSpacing: tab === 'home' ? 1 : 0 } }, TITLES[tab]),
+      h(Pressable, { onPress: () => setTab('alerts'), style: barBtn, accessibilityLabel: 'Alerts' },
+        h(Icon, { name: 'bell', color: tab === 'alerts' ? C.sky : C.text, size: 26 }),
+        notices > 0 ? h(View, { style: { position: 'absolute', top: 5, right: 4, minWidth: 18, height: 18, borderRadius: 9, backgroundColor: C.red, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 } },
+          h(Text, { style: { color: '#fff', fontSize: 11, fontWeight: '700' } }, notices > 9 ? '9+' : String(notices))) : null)),
+    h(View, { style: { flex: 1 } }, body));
 }
