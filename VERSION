@@ -1,3 +1,3 @@
-Meryl build 2026-12-30b (new teal look: Delta-style cards, pill buttons, bigger touch targets)
+Meryl build 2026-12-30c (app refreshes every 60 s and only while open)
 bot: clean start rebuilds grid; strict secret rows; plain-words Delta errors; held lots sell just above the price (no cost floor)
 app: grid-replay moves, 3/6/12 month look-back, capital calculator, live Delta view, invite sign-up, instrument picker

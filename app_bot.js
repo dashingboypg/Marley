@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { View, ScrollView, RefreshControl, Alert } from 'react-native';
 import { C, PAD } from './theme';
-import { h, Card, Row, Label, Big, T, Btn, Chip, Field, Msg, Gap, Dot, Progress, Spin } from './ui';
+import { h, Card, Row, Label, Big, T, Btn, Chip, Field, Msg, Gap, Dot, Progress, Spin, usePoll } from './ui';
 import { api, memo } from './api';
 import InstrumentPicker from './picker';
 import DailyCard from './daily';
@@ -50,7 +50,7 @@ export default function Bot({ names, selected, setSelected, row, act, busy, refr
   }, [name]);
 
   useEffect(() => { setInfo(null); setSaveMsg(null); dirty.current = false; load(); }, [name]);
-  useEffect(() => { const t = setInterval(load, 20000); return () => clearInterval(t); }, [load]);
+  usePoll(load, 60000, false);
 
   // how fast has this grid finished cycles lately? one look over 30 days and one over 12 months, from public candles
   const paceKey = info ? `${info.symbol}|${info.settings.Step}` : '';

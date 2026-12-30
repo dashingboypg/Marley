@@ -1,5 +1,5 @@
-import React from 'react';
-import { View, Text, Pressable, TextInput, ActivityIndicator, StyleSheet } from 'react-native';
+import React, { useEffect, useRef } from 'react';
+import { View, Text, Pressable, TextInput, ActivityIndicator, StyleSheet, AppState } from 'react-native';
 import { C, PAD } from './theme';
 
 export const h = React.createElement;
@@ -98,4 +98,19 @@ export function Icon({ name, color = '#8ea0bd', size = 26 }) {
   }
   if (name === 'back') return h(Text, { style: { color, fontSize: size * 1.5, lineHeight: size * 1.5, marginTop: -4 } }, '\u2039');
   return null;
+}
+
+// Calls fn every `ms` while the app is open on screen; pauses in the background and refreshes once when you come back.
+export function usePoll(fn, ms, now = true) {
+  const f = useRef(fn);
+  f.current = fn;
+  useEffect(() => {
+    let t = null;
+    const stop = () => { if (t) { clearInterval(t); t = null; } };
+    const start = () => { stop(); t = setInterval(() => f.current(), ms); };
+    if (now) f.current();
+    if (AppState.currentState !== 'background') start();
+    const sub = AppState.addEventListener('change', (st) => { if (st === 'active') { f.current(); start(); } else stop(); });
+    return () => { stop(); if (sub && sub.remove) sub.remove(); };
+  }, [ms]);
 }

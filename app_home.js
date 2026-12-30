@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { View, ScrollView, Pressable, RefreshControl } from 'react-native';
 import { C, PAD } from './theme';
-import { h, Card, Row, Label, Big, T, Btn, Dot, Msg, Gap, Icon } from './ui';
+import { h, Card, Row, Label, Big, T, Btn, Dot, Msg, Gap, Icon, usePoll } from './ui';
 import { money, signed, px } from './logic';
 import { api } from './api';
 import DailyCard from './daily';
@@ -70,7 +70,8 @@ export default function Home({ bots, error, loading, onRefresh, onOpen, act, bus
     if (!names) { setData(null); return Promise.resolve(); }
     return api.home().then((r) => { setData(r); setDataErr(''); }).catch((e) => setDataErr(e.message));
   }, [names]);
-  useEffect(() => { load(); const t = setInterval(load, 30000); return () => clearInterval(t); }, [load]);
+  useEffect(() => { load(); }, [load]);
+  usePoll(load, 60000, false);
 
   const today = bots.reduce((s, b) => s + (b.state ? b.state.today_net : 0), 0);
   const banked = bots.reduce((s, b) => s + (b.state ? b.state.net : 0), 0);

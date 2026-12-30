@@ -3,7 +3,7 @@ import { View, Text, Pressable, Alert, StatusBar, ActivityIndicator, BackHandler
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as SecureStore from 'expo-secure-store';
 import { C } from './src/theme';
-import { h, Icon } from './src/ui';
+import { h, Icon, usePoll } from './src/ui';
 import { api, setToken, setAuthFail } from './src/api';
 import Login from './src/login';
 import Home from './src/home';
@@ -69,7 +69,7 @@ function Main({ session, setSession }) {
     try { const r = await api.bots(); setBots(r.bots || []); setError(''); }
     catch (e) { setError(e.message); } finally { setLoading(false); }
   }, []);
-  useEffect(() => { refresh(); const t = setInterval(refresh, 20000); return () => clearInterval(t); }, [refresh]);
+  usePoll(refresh, 60000);
 
   const onToken = async (token) => {
     setToken(token);
