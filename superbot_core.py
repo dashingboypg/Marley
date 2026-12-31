@@ -162,6 +162,7 @@ class Engine:
         self._rc_d, self._rc_n = 0, 0         # position-sync confirmation (not saved)
         self.last_error: Optional[str] = None     # last order the exchange refused (cleared when buys work again)
         self._buy_pause_until = 0.0               # after a refused buy, wait before trying buys again
+        self._sell_pause: Dict[str, float] = {}   # a refused sell (e.g. outside Delta's price band) is retried a minute later
 
     # ---- helpers
     def rnd(self, x: float) -> float:
@@ -399,8 +400,8 @@ class Engine:
         ref = self._ref(price)
         rng = cfg.order_range_pct / 100.0
         lo = ref * (1 - rng) if rng > 0 else None
-        if rng > 0:                                           # far orders contract away, near ones expand
-            opens = [o for o in opens if o.price <= ref * (1 + rng) + EPS]
+        # Sells are NEVER cut by the order range: every lot you hold keeps its sell on Delta (a sell only closes a lot and
+        # needs no margin). The range only decides how far below the price the buys reach.
         cap = cfg.total_capital * cfg.max_deploy_frac
         deployed = sum(o.cost * cs for o in self._open())
         held, n = self.held(), 0
@@ -569,6 +570,8 @@ class Engine:
                 continue
             if s == "B" and time.time() < self._buy_pause_until:
                 continue                           # the exchange refused buys a moment ago
+            if s == "S" and time.time() < self._sell_pause.get(c, 0.0):
+                continue                           # the exchange refused this sell a moment ago
             if s == "B":
                 L.buys[c] = {"level": self.idx(p), "price": p, "qty": q, "source": "bot",
                              **self._extra.get(c, {})}
@@ -578,6 +581,8 @@ class Engine:
                 if s == "B":
                     L.buys.pop(c, None)
                     self._buy_pause_until = time.time() + 30
+                else:
+                    self._sell_pause[c] = time.time() + 60
                 self.last_error = f"{type(e).__name__}: {e}"
                 acts.append(("rejected", c, s, p, q, str(e)))
                 continue

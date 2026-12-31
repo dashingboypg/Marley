@@ -14,7 +14,7 @@ const FIELDS = [
   ['Max_Position', 'Max position (lots)', 'The most lots the bot may hold. This is the only size limit.'],
   ['Leverage', 'Leverage', 'Used here to show margin needs. Set the same leverage on Delta.'],
   ['Max_Open_Orders', 'Max open orders', 'Delta allows only so many open orders at once.'],
-  ['Order_Range_Pct', 'Order range % (0 = all)', 'Only orders within this % of the price stay on Delta.'],
+  ['Order_Range_Pct', 'Buy range % (0 = all)', 'Buys are placed only within this % below the price. Sells are never cut: every lot you hold keeps its sell on Delta. Empty means 10.'],
   ['Floor_Price', 'Floor price (blank = none)', 'The bot never buys below this price.'],
   ['Stop_After_Lots', 'Stop when sold out, after holding >= ___ lots', 'Blank = never stops by itself. After it has held this many lots at once, it cancels all orders and stops once it holds none and the price is back at the top of the grid. Applies when the bot restarts.'],
 ];

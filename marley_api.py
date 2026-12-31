@@ -849,6 +849,8 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
         settings = {k: low.get(k.lower(), "") for k in EDITABLE}
         settings["Symbol"] = sym
         settings["Leverage"] = settings.get("Leverage") or "1"
+        for k, dflt in (("Order_Range_Pct", "10"), ("Max_Open_Orders", "90"), ("Order_Size", "1")):
+            settings[k] = settings.get(k) or dflt                # an empty row is not "no limit": the bot uses this default, so show it
         lots = []
         if d:
             lots = sorted([round(o["price"], 4), round(o.get("cost") or 0.0, 4)]

@@ -796,3 +796,12 @@ def test_repair_action_runs_the_repair_command_for_own_bots_only():
     assert r.status_code == 200 and calls[-1][:2] == ("repair", "BhavuSox")
     assert c.post("/api/bots/SKSNXX/repair", headers=h, json={}).status_code == 404       # not his bot
     assert c.post("/api/bots/BhavuSox/explode", headers=h, json={}).status_code == 404
+
+
+def test_info_shows_the_default_the_bot_really_uses_for_empty_rows():
+    c, sec, _ = setup()
+    _, h = login(c)
+    for k in ("Order_Range_Pct", "Max_Open_Orders", "Order_Size"):
+        sec.d["BhavuSox"].pop(k, None)
+    s = c.get("/api/bots/BhavuSox/info", headers=h).get_json()["settings"]
+    assert (s["Order_Range_Pct"], s["Max_Open_Orders"], s["Order_Size"]) == ("10", "90", "1")

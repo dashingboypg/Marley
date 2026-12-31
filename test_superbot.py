@@ -229,22 +229,52 @@ def test_no_market_buy_when_flat_and_synced():
     assert s == 0 and b == 50, (s, b)                    # only buys below, up to the order limit
 
 
-def test_far_orders_contract_and_return_with_the_price():
+def test_sells_ignore_the_order_range_but_buys_follow_it():
     cfg, ex, eng = _sync_engine()
-    cfg.order_range_pct = 10.0                             # +-10% of the price stays on the exchange
+    cfg.order_range_pct = 10.0                             # buys reach 10% below the price
     eng.tick(38.0)
-    s0, b0 = _counts(eng)
-    hi, lo = 38.0 * 1.10, 38.0 * 0.90
-    assert all(38.0 < o.price <= hi for o in eng._mine().values() if o.side == "S")
-    assert all(lo <= o.price < 38.0 for o in eng._mine().values() if o.side == "B")
-    assert (s0, b0) == (7, 7), (s0, b0)                    # sells 38.5..41.5, buys 34.5..37.5
+    sells = sorted(o.price for o in eng._mine().values() if o.side == "S")
+    assert sells and sells[-1] > 38.0 * 1.10, sells[-3:]   # sells go beyond the range: a lot you hold always has its sell
+    assert sells == sorted(o.price for o in eng._open())[:len(sells)]      # the order limit keeps the nearest sells first
+    assert all(38.0 * 0.90 <= o.price < 38.0 for o in eng._mine().values() if o.side == "B")
     eng.tick(30.0)                                         # price falls far away from every sell
     s1, b1 = _counts(eng)
-    assert s1 == 0 and b1 > 0, (s1, b1)                    # sells contracted away, buys follow the price
+    assert s1 > 0 and b1 > 0, (s1, b1)                     # the sells stay, the buys follow the price
     assert all(o.price < 30.0 for o in eng._mine().values() if o.side == "B")
-    eng.tick(38.0)                                         # price comes back: orders expand again
-    assert _counts(eng) == (s0, b0)
-    assert eng.held() == 70                                # lots and their sells are still on the ledger
+    assert eng.held() == 70
+
+
+def test_eleven_lots_all_get_their_sell_whatever_the_order_range():
+    cfg = InstrumentConfig(symbol="SNXXBUSD", tick=0.01, contract_size=1, rules=[SpacingRule(0, 1e9, 1.0, 1.0)],
+                           order_qty=1, start_lots=0, total_capital=1e12, max_deploy_frac=1.0, leverage=20, max_pending=45,
+                           max_inventory=11, sync_position=True, auto_split=True, live_buys=10**6, max_live_sells=10**6,
+                           order_range_pct=10.0)
+    ex = SimExchange(13.64)
+    eng = Engine(cfg, ex, anchor=13.64)
+    eng.adopt_extra(11, 13.64, 13.0)
+    eng.tick(13.64)
+    sells = sorted(o.price for o in eng._mine().values() if o.side == "S")
+    assert len(sells) == 11 and sells == sorted(o.price for o in eng._open())     # all 11, not just the ones within 10%
+    assert sells[-1] > 13.64 * 1.10
+    eng.tick(13.9)
+    assert len([o for o in eng._mine().values() if o.side == "S"]) == 11           # and they stay put on the next ticks
+
+
+def test_a_refused_sell_is_retried_a_minute_later_not_every_tick():
+    cfg = InstrumentConfig(symbol="SNXXBUSD", tick=0.01, contract_size=1, rules=[SpacingRule(0, 1e9, 1.0, 1.0)],
+                           order_qty=1, start_lots=0, total_capital=1e12, max_deploy_frac=1.0, leverage=20, max_pending=45,
+                           max_inventory=3, sync_position=True, auto_split=True, live_buys=10**6, max_live_sells=10**6)
+    ex = SimExchange(13.64)
+    eng = Engine(cfg, ex, anchor=13.64)
+    eng.adopt_extra(3, 13.64, 13.0)
+    real, calls = ex.place, []
+    def refuse(c, s, p, q):
+        calls.append(c)
+        raise RuntimeError("price_band")
+    ex.place = refuse
+    eng.tick(13.64); n = len(calls)
+    eng.tick(13.64)
+    assert n == 3 and len(calls) == 3                      # refused once each, then left alone for a minute
 
 
 def test_taken_over_lots_sell_just_above_the_price_and_losses_are_counted():
