@@ -169,8 +169,10 @@ def test_repair_checks_lots_before_touching_anything():
     other2 = {"id": 3, "side": "buy", "client_order_id": None}
     ok = assess(eng.L, (2, 14.0), [mine, other, other2], "sb-SNXXBUSD-")
     assert ok["ok"] and ok["mine"] == [mine] and ok["others"] == 2 and len(ok["sells"]) == 2
-    assert not assess(eng.L, (3, 14.0), [], "sb-SNXXBUSD-")["ok"]             # Delta has more lots than the record
-    assert not assess(eng.L, (1, 14.0), [], "sb-SNXXBUSD-")["ok"]             # fewer
+    more = assess(eng.L, (3, 14.0), [], "sb-SNXXBUSD-")                        # bought by hand: allowed, they get sells
+    assert more["ok"] and more["extra"] == 1 and ok["extra"] == 0
+    fewer = assess(eng.L, (1, 14.0), [], "sb-SNXXBUSD-")                       # sold by hand: refused, nothing changed
+    assert not fewer["ok"] and "sold outside" in fewer["why"]
     assert "could not read" in assess(eng.L, None, [], "sb-SNXXBUSD-")["why"]
     eng.L.obls.clear()
     assert "no lots" in assess(eng.L, (0, 0.0), [], "sb-SNXXBUSD-")["why"]

@@ -4,7 +4,7 @@ Repair a bot's grid WITHOUT moving any price.
     python repair_grid.py BhavuSNXX --live           # only looks and reports
     python repair_grid.py BhavuSNXX --live --yes     # cancels the bot's own orders so it can lay them again
 
-It compares the lots you really hold on Delta with the bot's own record. Only when they agree does it cancel the
+It compares the lots you really hold on Delta with the bot's own record. Only when Delta holds the same lots, or MORE (bought by hand: they get sells), does it cancel the
 bot's own open orders (never other orders, never the position) and leave a marker, so the bot's next start lays
 the orders again at the SAVED prices instead of building a new grid at today's price. When they disagree it
 changes nothing and says what differs. Normally used through:  bot repair NAME
@@ -26,10 +26,11 @@ def assess(ledger, pos, orders, prefix):
         rep["ok"], rep["why"] = False, "could not read your position from Delta"
     elif not open_lots:
         rep["ok"], rep["why"] = False, "the bot's record holds no lots, so there is no grid to repair (use Start)"
-    elif pos[0] != len(open_lots):
-        rep["ok"], rep["why"] = False, f"Delta shows {pos[0]} lots but the bot's record has {len(open_lots)}"
+    elif pos[0] < len(open_lots):
+        rep["ok"], rep["why"] = False, f"Delta shows {pos[0]} lots but the bot's record has {len(open_lots)} (some were sold outside the bot)"
     else:
         rep["ok"], rep["why"] = True, ""
+    rep["extra"] = max(0, rep["delta"] - rep["held"]) if rep["ok"] else 0          # lots bought by hand: they get sells at the repair
     return rep
 
 
@@ -37,6 +38,8 @@ def words(rep):
     lines = [f"lots held on Delta: {rep['delta']}   lots in the bot's record: {rep['held']}"]
     if rep["sells"]:
         lines.append(f"saved sell prices: {rep['sells'][0]} up to {rep['sells'][-1]}  ({len(rep['sells'])} lots)")
+    if rep.get("extra"):
+        lines.append(f"{rep['extra']} lot(s) were bought outside the bot: the repair gives them sells (nearest sell minus a step, or the farthest plus a step)")
     sb = sum(1 for o in rep["mine"] if o.get("side") == "buy")
     lines.append(f"the bot's open orders now: {sb} buys, {len(rep['mine']) - sb} sells" +
                  (f"   (other orders on this market, left alone: {rep['others']})" if rep["others"] else ""))

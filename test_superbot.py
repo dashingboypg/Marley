@@ -346,3 +346,46 @@ def test_repair_lays_the_orders_again_at_the_saved_prices():
     again.tick(14.6)
     after = sorted((o.price, o.side) for o in again._mine().values() if o.side == "S")
     assert after == before and again.anchor == eng.anchor
+
+
+def _ladder(price, lots=10):
+    cfg = InstrumentConfig(symbol="SNXXBUSD", tick=0.01, contract_size=1, rules=[SpacingRule(0, 1e9, 1.0, 1.0)],
+                           order_qty=1, start_lots=0, total_capital=1e12, max_deploy_frac=1.0, leverage=20, max_pending=90,
+                           max_inventory=50, sync_position=True, auto_split=True, live_buys=10**6, max_live_sells=10**6)
+    eng = Engine(cfg, SimExchange(14.6), anchor=14.6)
+    eng.adopt_extra(lots, 14.6, 14.0)                          # sells 15.6 ... 24.6
+    return eng
+
+
+def _sells(eng):
+    return sorted(o.price for o in eng._open())
+
+
+def test_a_hand_bought_lot_goes_on_top_when_the_nearest_sell_is_close():
+    eng = _ladder(14.6)
+    assert _sells(eng)[0] == 15.6 and _sells(eng)[-1] == 24.6
+    eng.adopt_extra(1, 14.6, 14.6)                             # nearest sell is 1.0 (< 2 steps) above the price
+    assert _sells(eng)[-1] == 25.6 and len(_sells(eng)) == 11
+
+
+def test_a_hand_bought_lot_fills_the_gap_when_the_nearest_sell_is_far():
+    eng = _ladder(14.6)
+    eng.adopt_extra(1, 12.6, 12.6)                             # nearest sell is 3.0 away
+    assert _sells(eng)[0] == 14.6
+    eng = _ladder(14.6)
+    eng.adopt_extra(1, 13.6, 13.6)                             # exactly 2 steps away counts as far
+    assert _sells(eng)[0] == 14.6
+
+
+def test_several_hand_bought_lots_are_placed_one_at_a_time_and_never_share_a_price():
+    eng = _ladder(14.6)
+    eng.adopt_extra(3, 12.6, 12.6)
+    s = _sells(eng)
+    assert len(set(s)) == len(s) == 13 and s[0] >= 13.6
+    assert s[0] == 13.6 and s[1] == 14.6 and s[-1] == 25.6        # 14.6, then 13.6 (2.0 away again), then the top
+
+
+def test_first_lots_with_no_sells_yet_still_start_just_above_the_price():
+    eng = _ladder(14.6, lots=0)
+    eng.adopt_extra(3, 14.6, 14.0)
+    assert _sells(eng) == [15.6, 16.6, 17.6]

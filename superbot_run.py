@@ -190,6 +190,11 @@ class Runner:
                 eng.catch_up()                         # settle fills that happened while we were down
                 if keep_grid:
                     log.info("%s: repair start, orders are laid again at the saved prices (no new grid)", sym)
+                    pos = ex.position()                # lots bought by hand since: they get their sells now
+                    if pos is not None and pos[0] > eng.held():
+                        n = eng.adopt_extra(pos[0] - eng.held(), ex.price(), pos[1])
+                        cfg.max_inventory = max(cfg.max_inventory, pos[0])
+                        log.info("%s: repair: %s lot(s) bought outside the bot got their sells", sym, n)
                 elif cfg.sync_position and not eng._mine():   # clean start (nothing live): lay the grid fresh
                     pos = ex.position()                # from the real position and today's settings
                     if pos is not None:

@@ -1,3 +1,3 @@
-Meryl build 2026-12-31g (sells are never cut by the order range; buy range shown with its real default)
+Meryl build 2026-12-31h (hand-bought lots get sells by the nearest-sell rule; Repair adopts them)
 bot: clean start rebuilds grid; strict secret rows; plain-words Delta errors; held lots sell just above the price (no cost floor)
 app: grid-replay moves, 3/6/12 month look-back, capital calculator, live Delta view, invite sign-up, instrument picker

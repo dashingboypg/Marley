@@ -317,27 +317,46 @@ class Engine:
     # ---- follow the real position (manual buys / sells)
     CONFIRM = 3                                   # same difference seen on this many checks in a row
 
+    def _extra_sell(self, price: float, taken: set) -> float:
+        """Where the sell of ONE lot the ledger did not know goes (a lot bought by hand, or a position taken over):
+        no sells yet -> the first free sell level just above the price;
+        nearest sell 2 or more steps above the price -> one step below the nearest sell (fills the gap near the price);
+        nearest sell less than 2 steps above the price -> one step above the farthest sell (extends the top).
+        Never the price of another sell."""
+        cfg = self.cfg
+        if not taken:
+            lvl = self.level_at_or_below(price)
+            p = self.rnd(lvl + cfg.spacing(lvl).sell_step)
+            while p in taken:
+                p = self.rnd(p + cfg.spacing(p).sell_step)
+            return p
+        near, far = min(taken), max(taken)
+        step = cfg.spacing(price).sell_step
+        if near - price >= 2 * step - EPS:
+            p = self.rnd(near - cfg.spacing(near).sell_step)
+            if p > price + EPS and p not in taken:
+                return p
+        p = self.rnd(far + cfg.spacing(far).sell_step)
+        while p in taken:
+            p = self.rnd(p + cfg.spacing(p).sell_step)
+        return p
+
     def adopt_extra(self, lots: int, price: float, cost: float) -> int:
-        """`lots` lots that the ledger does not know: one sell each, on the sell lattice just above
-        `price`, never two at one price."""
-        L, cfg = self.L, self.cfg
+        """`lots` lots that the ledger does not know: one sell each, placed one lot at a time by `_extra_sell`
+        (so the ladder is checked again after every lot), never two at one price."""
+        L = self.L
         taken = {o.price for o in self._open()}
-        lvl = self.level_at_or_below(price)        # sells go just above today's price, whatever the lots cost
-        n = 0
         L.adopted += 1
         cid = f"{self.prefix}R{L.adopted}"
         L.buys[cid] = {"level": -(2 * 10**6 + L.adopted), "price": None, "qty": lots, "source": "position"}
         L.buy_filled[cid] = lots
-        while n < lots:
-            lvl = self.rnd(lvl + cfg.spacing(lvl).sell_step)
-            if lvl in taken:
-                continue
-            n += 1
+        for n in range(1, lots + 1):
+            lvl = self._extra_sell(price, taken)
             taken.add(lvl)
             base = f"{cid}.S{n}"
             L.obls[base] = Obl(base, cid, lvl, cost, -(2 * 10**6 + L.adopted), "position")
         L.position_adopted = True
-        return n
+        return lots
 
     def rebuild_from_position(self, lots: int, price: float, cost: float) -> int:
         """Fresh start from the real position: drop every open lot of the saved ledger, move the buy
