@@ -11,7 +11,7 @@ import json, os, time
 from typing import Callable, List, Optional, Tuple
 
 PROD = "https://api.india.delta.exchange"
-RES_SECONDS = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800,
+RES_SECONDS = {"3m": 180, "5m": 300, "15m": 900, "30m": 1800,
                "1h": 3600, "2h": 7200, "4h": 14400, "6h": 21600, "1d": 86400}
 CHUNK = 1500                      # candles per request (Delta's limit is 2000)
 Candle = Tuple[int, float, float, float, float]

@@ -18,10 +18,10 @@ const s = StyleSheet.create({
 
 export function Card({ style, children }) { return h(View, { style: [s.card, style] }, children); }
 export function Row({ style, children }) { return h(View, { style: [s.row, style] }, children); }
-export function Label({ children, style }) { return h(Text, { style: [s.label, style] }, children); }
-export function Big({ children, color, style }) { return h(Text, { style: [s.big, color ? { color } : null, style] }, children); }
+export function Label({ children, style }) { return h(Text, { selectable: true, style: [s.label, style] }, children); }
+export function Big({ children, color, style }) { return h(Text, { selectable: true, style: [s.big, color ? { color } : null, style] }, children); }
 export function T({ children, color, size, bold, style, lines }) {
-  return h(Text, { numberOfLines: lines, style: [s.text, color ? { color } : null, size ? { fontSize: size } : null, bold ? { fontWeight: '700' } : null, style] }, children);
+  return h(Text, { selectable: true, numberOfLines: lines, style: [s.text, color ? { color } : null, size ? { fontSize: size } : null, bold ? { fontWeight: '700' } : null, style] }, children);
 }
 export function Gap({ n = 8 }) { return h(View, { style: { height: n, width: n } }); }
 
@@ -54,7 +54,7 @@ export function Msg({ kind = 'info', children }) {
   if (!children) return null;
   const col = kind === 'error' ? C.red : kind === 'ok' ? C.green : C.amber;
   return h(View, { style: { borderLeftWidth: 3, borderLeftColor: col, backgroundColor: C.card2, padding: 10, borderRadius: 8, marginBottom: 10 } },
-    h(Text, { style: { color: C.text, fontSize: 14 } }, children));
+    h(Text, { selectable: true, style: { color: C.text, fontSize: 14 } }, children));
 }
 
 export function Dot({ on, color }) {

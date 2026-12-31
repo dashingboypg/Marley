@@ -4,18 +4,19 @@ import { C, PAD } from './theme';
 import { h, Card, Row, Label, Big, T, Btn, Chip, Field, Msg, Gap, Spin } from './ui';
 import { api, memo } from './api';
 import InstrumentPicker, { loadInstruments } from './picker';
-import { num, money, px, bucketLabel, cycleNet, cyclesNet, gridCapital } from './logic';
+import { num, money, px, cyclesNet, gridCapital, returnPct, periodName } from './logic';
 
 const DAYS = [['1', '1'], ['7', '7'], ['14', '14'], ['30', '30'], ['90', '3 months'], ['180', '6 months'], ['365', '12 months']];
-const PERS = [['5m', '5 min'], ['15m', '15 min'], ['hour', 'Hour'], ['day', 'Day']];
-const RES_NAME = { '1m': '1 min', '5m': '5 min', '15m': '15 min' };
+const CANDLES = [['3m', '3 min'], ['5m', '5 min'], ['15m', '15 min'], ['1h', 'Hour'], ['1d', 'Day']];
 
 export default function Analyze({ symbols, names }) {
   const [mine, setMine] = useState(symbols || []);
   const [symbol, setSymbol] = useState(symbols[0] || 'SOXLBUSD');
   const [size, setSize] = useState('1');
   const [days, setDays] = useState('7');
-  const [per, setPer] = useState('day');
+  const [candle, setCandle] = useState('3m');
+  const [bottom, setBottom] = useState('');
+  const [mostLots, setMostLots] = useState('');
   const [lotSize, setLotSize] = useState('');
   const [orderSize, setOrderSize] = useState('1');
   const [rep, setRep] = useState(null);
@@ -42,7 +43,7 @@ export default function Analyze({ symbols, names }) {
     const sz = num(size);
     if (!sym || !(sz > 0)) { setErr('Give a symbol and a move size above 0.'); return; }
     setBusy(true); setErr(''); setRep(null);
-    try { setRep(await api.moves(sym, sz, days, per)); } catch (e) { setErr(e.message); } finally { setBusy(false); }
+    try { setRep(await api.moves(sym, sz, days, candle, num(bottom) > 0 ? num(bottom) : '', num(mostLots) > 0 ? Math.round(num(mostLots) / lots) || 1 : '')); } catch (e) { setErr(e.message); } finally { setBusy(false); }
   }
 
   const sym = symbol.trim().toUpperCase();
@@ -50,11 +51,11 @@ export default function Analyze({ symbols, names }) {
   const contract = known || num(lotSize) || null;
   const lots = Math.max(1, Math.round(num(orderSize, 1)));
   const e = rep && contract ? { cycles: rep.cycles } : null;
-  const net = e ? (rep.cycle_vol !== undefined ? cyclesNet({ cycles: e.cycles, vol: rep.cycle_vol, lotsPerLevel: lots, step: num(size), contract }) : e.cycles * lots * cycleNet(num(size), rep.last, contract)) : null;
+  const net = e ? cyclesNet({ cycles: e.cycles, vol: rep.cycle_vol, lotsPerLevel: lots, step: num(size), contract }) : null;
   const maxLots = rep ? rep.max_lots * lots : 0;
   const maxCap = rep && contract ? gridCapital({ anchor: rep.anchor, step: num(size), lots: rep.max_lots, contract, lotsPerLevel: lots }) : 0;
-  const rows = rep ? rep.buckets.slice(-40) : [];
-  const maxN = rows.reduce((m, r) => Math.max(m, r[1]), 1);
+  const ret = e ? returnPct(net, maxCap) : null;
+  const shortHist = rep && rep.history_days && rep.history_days < num(days) - 1 ? Math.max(1, Math.round(rep.history_days)) : 0;
 
   return h(ScrollView, { style: { flex: 1 }, contentContainerStyle: { padding: PAD }, keyboardShouldPersistTaps: 'handled' },
     h(Card, null,
@@ -65,8 +66,11 @@ export default function Analyze({ symbols, names }) {
       h(Field, { label: 'Lots per level (order size)', value: orderSize, onChangeText: setOrderSize, keyboard: 'numeric' }),
       h(Label, { style: { marginBottom: 6 } }, 'Days back'),
       h(Row, { style: { flexWrap: 'wrap' } }, DAYS.map(([d, t]) => h(Chip, { key: d, title: t, on: d === days, onPress: () => setDays(d) }))),
-      h(Label, { style: { marginBottom: 6 } }, 'Count per'),
-      h(Row, { style: { flexWrap: 'wrap' } }, PERS.map(([k, t]) => h(Chip, { key: k, title: t, on: k === per, onPress: () => setPer(k) }))),
+      h(Label, { style: { marginBottom: 6 } }, 'Candle size'),
+      h(Row, { style: { flexWrap: 'wrap' } }, CANDLES.map(([k, t]) => h(Chip, { key: k, title: t, on: k === candle, onPress: () => setCandle(k) }))),
+      h(Row, null,
+        h(View, { style: { flex: 1, marginRight: 8 } }, h(Field, { label: 'Bottom price (optional)', value: bottom, onChangeText: setBottom, keyboard: 'decimal-pad' })),
+        h(View, { style: { flex: 1 } }, h(Field, { label: 'Most lots (optional)', value: mostLots, onChangeText: setMostLots, keyboard: 'numeric' }))),
       known ? null : h(Field, { label: 'One lot = how much of the underlying? (SOXLBUSD: 0.1)', value: lotSize, onChangeText: setLotSize, keyboard: 'decimal-pad' }),
       h(Btn, { title: busy ? 'Counting...' : 'Count the moves', onPress: run, disabled: busy })),
     h(Msg, { kind: 'error' }, err),
@@ -88,16 +92,10 @@ export default function Analyze({ symbols, names }) {
         h(Gap, { n: 12 }),
         h(Row, null,
           h(View, { style: { flex: 1 } }, h(Label, null, 'Max lots'), h(T, { bold: true, size: 18 }, String(maxLots))),
-          h(View, { style: { flex: 1 } }, h(Label, null, 'Lots worth at the peak'), h(T, { bold: true, size: 18 }, money(maxCap, 0))),
+          h(View, { style: { flex: 1 } }, h(Label, null, 'Max capital'), h(T, { bold: true, size: 18 }, money(maxCap, 0))),
           h(View, { style: { flex: 1 } }, h(Label, null, 'Held at end'), h(T, { bold: true, size: 18 }, String(rep.held_end * lots)))),
-        rep.res && rep.res !== '1m' ? h(T, { color: C.dim, size: 12, style: { marginTop: 10 } }, `Counted with ${RES_NAME[rep.res]} candles.`) : null) :
+        ret === null ? null : h(T, { color: C.sky, bold: true, style: { marginTop: 10 } }, `Estimated return ${ret}% on max capital, ${periodName(days)}${shortHist ? `, only ${shortHist} day${shortHist === 1 ? '' : 's'} of history` : ''}`),
+        rep.res === '1h' || rep.res === '1d' ? h(T, { color: C.dim, size: 12, style: { marginTop: 6 } }, 'Big candles hide the moves inside them, so this counts fewer cycles than really happen.') : null) :
         h(Card, null, h(Field, { label: 'One lot = how much of the underlying?', value: lotSize, onChangeText: setLotSize, keyboard: 'decimal-pad' })),
-      h(Card, null,
-        h(Label, null, `Moves per ${PERS.find((p) => p[0] === per)[1].toLowerCase()}`),
-        h(Gap, { n: 8 }),
-        h(View, { style: { flexDirection: 'row', alignItems: 'flex-end', height: 110 } },
-          rows.map((r, i) => h(View, { key: 'b' + i, style: { flex: 1, marginHorizontal: 1, height: Math.max(2, (r[1] / maxN) * 100), backgroundColor: C.blue, borderRadius: 2 } }))),
-        rows.length ? h(Row, { style: { justifyContent: 'space-between', marginTop: 6 } },
-          h(T, { color: C.dim, size: 11 }, bucketLabel(rows[0][0], per)), h(T, { color: C.dim, size: 11 }, bucketLabel(rows[rows.length - 1][0], per))) : null,
-        )) : null);
+      null) : null);
 }

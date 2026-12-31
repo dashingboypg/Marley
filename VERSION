@@ -1,3 +1,3 @@
-Meryl build 2026-12-30e (money to keep = loss at the bottom + margin on the lots at their bottom value; calculations audited)
+Meryl build 2026-12-31a (one shared formulas file; 3 min, 5 min, 15 min, hour, day candles; return line on Analyze; exact-step replay; copyable text)
 bot: clean start rebuilds grid; strict secret rows; plain-words Delta errors; held lots sell just above the price (no cost floor)
 app: grid-replay moves, 3/6/12 month look-back, capital calculator, live Delta view, invite sign-up, instrument picker

@@ -180,30 +180,47 @@ def test_grid_simulation_only_trades_below_the_start_price():
     assert m.simulate_grid(cs, 1, 3600)["buckets"] == [[0, 2], [3600, 2]]
 
 
-def test_move_endpoint_and_resolution():
+def test_move_endpoint_candle_sizes():
     cs = [(0, 10, 10, 8, 8), (3600, 8, 10, 8, 10)]
-    rep = m.moves_report(cs, 1, 3600)
+    rep = m.moves_report(cs, 1)
     assert rep["moves"] == 4 and rep["cycles"] == 2 and rep["max_lots"] == 2 and rep["held_end"] == 0
-    assert rep["high"] == 10 and rep["low"] == 8 and rep["anchor"] == 10
-    assert m.candle_resolution(7) == "1m" and m.candle_resolution(30) == "1m"
-    assert m.candle_resolution(90) == "5m" and m.candle_resolution(180) == "15m" and m.candle_resolution(365) == "15m"
+    assert rep["high"] == 10 and rep["low"] == 8 and rep["anchor"] == 10 and rep["buckets"] == []
     seen = []
     def fetcher(sym, res, a, b):
         seen.append(res)
         return cs
     app = m.create_app(secrets_client=FakeSecrets(), candle_fetcher=fetcher, sign_key="test-key")
     c = app.test_client(); _, h = login(c)
-    j = c.get("/api/moves?symbol=SOXLBUSD&size=1&days=1&per=hour", headers=h).get_json()
-    assert j["moves"] == 4 and j["symbol"] == "SOXLBUSD" and j["res"] == "1m" and j["cycles"] == 2
-    assert c.get("/api/moves?symbol=SOXLBUSD&size=1&days=365&per=day", headers=h).get_json()["res"] == "15m"
-    assert c.get("/api/moves?symbol=SOXLBUSD&size=1&days=90&per=5m", headers=h).get_json()["res"] == "5m"
-    assert c.get("/api/moves?symbol=SOXLBUSD&size=1&days=7&per=1m", headers=h).status_code == 400
+    j = c.get("/api/moves?symbol=SOXLBUSD&size=1&days=1", headers=h).get_json()
+    assert j["moves"] == 4 and j["symbol"] == "SOXLBUSD" and j["res"] == "3m" and j["cycles"] == 2   # 3 min unless asked
+    assert j["history_days"] == round((3600 - 0 + 180) / 86400, 2)
+    for k in ("3m", "5m", "15m", "1h", "1d"):
+        assert c.get(f"/api/moves?symbol=SOXLBUSD&size=1&days=30&candle={k}", headers=h).get_json()["res"] == k
+    assert seen[-5:] == ["3m", "5m", "15m", "1h", "1d"]
+    assert c.get("/api/moves?symbol=SOXLBUSD&size=1&days=7&candle=1m", headers=h).status_code == 400     # 1 minute is gone
     assert c.get("/api/moves?symbol=bad%20sym", headers=h).status_code == 400
     assert c.get("/api/moves?symbol=SOXLBUSD&size=0", headers=h).status_code == 400
     assert c.get("/api/moves?symbol=SOXLBUSD&days=999", headers=h).status_code == 400
     assert c.get("/api/moves?symbol=SOXLBUSD", headers=h).status_code == 200
-    many = [(i * 60, 10, 10, 9, 10) for i in range(300)]          # 300 one-minute buckets: only the last 60 are sent
-    assert len(m.moves_report(many, 1, 60)["buckets"]) == 60
+    # the plan's limits apply: a floor of 9 or at most 1 level means one lot only
+    for extra in ("&bottom=9", "&levels=1"):
+        j = c.get("/api/moves?symbol=SOXLBUSD&size=1&days=1" + extra, headers=h).get_json()
+        assert j["max_lots"] == 1 and j["cycles"] == 1
+    assert c.get("/api/moves?symbol=SOXLBUSD&size=1&bottom=0", headers=h).status_code == 400
+    assert c.get("/api/moves?symbol=SOXLBUSD&size=1&levels=0", headers=h).status_code == 400
+
+
+def test_old_one_minute_candle_files_are_removed():
+    d = tempfile.mkdtemp()
+    try:
+        for n in ("SOXLBUSD_1m_5.json", "SOXLBUSD_3m_5.json", "SNXXBUSD_1m_9.json", "SNXXBUSD_15m_1.json"):
+            open(os.path.join(d, n), "w").write("[]")
+        assert m.purge_old_candle_files(d) == 2
+        assert sorted(os.listdir(d)) == ["SNXXBUSD_15m_1.json", "SOXLBUSD_3m_5.json"]
+    finally:
+        for n in os.listdir(d):
+            os.remove(os.path.join(d, n))
+        os.rmdir(d)
 
 
 def test_password_hashing():
@@ -577,29 +594,37 @@ def test_projected_need_matches_a_hand_calculation():
     assert m.projected_need(0, 0, 2.5, 1, 100, 0, 1, 1)["lots"] == 2
 
 
-def test_replay_levels_cap_and_first_buy_at_the_start():
-    # starts 10, step 1: first buy at 10 itself; falls to 8 = lots at 10, 9, 8; back to 11: all sold
+def test_replay_starts_one_step_below_the_start_price_and_obeys_the_plan_limits():
+    # starts 10, step 1: first buy at 9 (one step below, as the bot does); falls to 8 = lots at 9 and 8; back to 11: both sold
     cs = [(0, 10, 10, 8, 8), (60, 8, 11, 8, 11)]
-    r = m.simulate_grid(cs, 1, 86400, anchor=11, max_levels=None)
-    assert r["max_lots"] == 3 and r["cycles"] == 3 and r["held_end"] == 0
-    r = m.simulate_grid(cs, 1, 86400, anchor=11, max_levels=2)          # range ends after two levels
-    assert r["max_lots"] == 2 and r["cycles"] == 2
+    r = m.replay_plan(cs, 1)
+    assert r["max_lots"] == 2 and r["cycles"] == 2 and r["held_end"] == 0 and r["moves"] == 4
+    assert abs(r["cycle_vol"] - 36) < 1e-9                                     # (9 + 10) + (8 + 9)
+    assert m.replay_plan(cs, 1, max_levels=1)["max_lots"] == 1                 # Max position of one level
+    assert m.replay_plan(cs, 1, bottom=9)["max_lots"] == 1                     # nothing is bought below the floor
+    assert m.replay_plan(cs, 1, bottom=10)["max_lots"] == 0                    # a floor at the start price: no lot at all
+    assert m.replay_plan(cs, 1, max_levels=5, bottom=7)["max_lots"] == 2
 
 
-def test_plan_replay_endpoint_scales_the_step():
-    seen = {}
+def test_plan_replay_endpoint_uses_the_exact_step_and_three_minute_candles():
+    seen = []
     def fetcher(sym, res, a, b):
-        seen["res"] = res
+        seen.append(res)
         return [(0, 100, 100, 90, 90), (60, 90, 110, 90, 110)]
     app = m.create_app(secrets_client=FakeSecrets(), candle_fetcher=fetcher, sign_key="test-key")
     c = app.test_client(); _, h = login(c)
-    j = c.get("/api/plan/replay?symbol=ETHUSD&step_pct=5&levels=10&days=30", headers=h).get_json()
-    assert j["step_used"] == 5 and j["max_lots"] == 3 and j["cycles"] == 3 and j["res"] == "1m"      # buys at 100, 95, 90
-    j = c.get("/api/plan/replay?symbol=ETHUSD&step_pct=5&levels=2&days=300", headers=h).get_json()
-    assert j["max_lots"] == 2 and j["res"] == "15m"
-    assert c.get("/api/plan/replay?symbol=ETHUSD&step_pct=0&levels=2&days=30", headers=h).status_code == 400
-    assert c.get("/api/plan/replay?symbol=ETHUSD&step_pct=1&levels=0&days=30", headers=h).status_code == 400
-    assert c.get("/api/plan/replay?symbol=ETHUSD&step_pct=1&levels=2&days=999", headers=h).status_code == 400
+    j = c.get("/api/plan/replay?symbol=ETHUSD&step=5&levels=10&days=30", headers=h).get_json()
+    assert j["max_lots"] == 2 and j["cycles"] == 2 and j["res"] == "3m" and j["first"] == 100      # buys at 95 and 90
+    assert abs(j["cycle_vol"] - (2 * 2 * 100 - 5 * 4)) < 1e-9 and "history_days" in j
+    j = c.get("/api/plan/replay?symbol=ETHUSD&step=5&levels=1&days=300", headers=h).get_json()
+    assert j["max_lots"] == 1 and j["res"] == "3m"
+    j = c.get("/api/plan/replay?symbol=ETHUSD&step=5&levels=10&bottom=95&days=30", headers=h).get_json()
+    assert j["max_lots"] == 1                                                                    # floor at 95
+    assert set(seen) == {"3m"}
+    assert "out of date" in c.get("/api/plan/replay?symbol=ETHUSD&step_pct=5&levels=2&days=30", headers=h).get_json()["error"]
+    assert c.get("/api/plan/replay?symbol=ETHUSD&step=0&levels=2&days=30", headers=h).status_code == 400
+    assert c.get("/api/plan/replay?symbol=ETHUSD&step=1&levels=0&days=30", headers=h).status_code == 400
+    assert c.get("/api/plan/replay?symbol=ETHUSD&step=1&levels=2&days=999", headers=h).status_code == 400
 
 
 def test_plan_context_shows_balance_and_other_bots_on_the_same_keys():

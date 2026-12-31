@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { num, dayLabel, money, signed, px, cycleNet, freeLots, ladderTable, buyLevels, risk, gridCapital, calcCapital, planRange, moneyLeft, onePassProfit, cyclesProfit, daysAtPace, span, dueNow, ago, bucketLabel, marginFor, sellOutTotal, cyclesNet, FEE_RATE } from './app_logic.js';
+import { num, dayLabel, money, signed, px, cycleNet, freeLots, ladderTable, buyLevels, risk, gridCapital, calcCapital, planRange, moneyLeft, onePassNet, returnPct, perDay, periodName, daysAtPace, span, dueNow, ago, marginFor, sellOutTotal, cyclesNet, FEE_RATE } from './app_logic.js';
 
 assert.equal(num('1,234.5'), 1234.5); assert.equal(num('abc', 7), 7); assert.equal(num(null), null);
 assert.equal(money(-3.456), '-$3.46'); assert.equal(signed(2), '+$2.00'); assert.equal(signed(-0.1), '-$0.10');
@@ -75,9 +75,26 @@ assert.equal(planRange({ top: 100, bottom: 28.5, step: 0.5, lotsPerLevel: 1, con
 assert.equal(planRange({ top: 100, bottom: 28.5, step: 0.5, lotsPerLevel: 1, contract: 0.1, leverage: 4.5, maxCapital: 5000 }).limited, false);
 assert.equal(calcCapital({ top: 10, bottom: 10, step: 1, lotsPerLevel: 2, contract: 1, leverage: 1 }).levels, 1);
 assert.equal(moneyLeft({ balance: 500, reserve: 100, keep: 300 }), 100); assert.equal(moneyLeft({ balance: null, reserve: 0, keep: 5 }), null);
-// one pass: 144 lots x (0.5 x 0.1 - fees at the middle price 64.25: 2 x 64.25 x 0.1 x 0.000236)
-assert.ok(Math.abs(onePassProfit({ lots: 144, step: 0.5, top: 100, bottom: 28.5, contract: 0.1 }) - 144 * (0.05 - 2 * 64.25 * 0.1 * 0.000236)) < 1e-9);
-assert.ok(Math.abs(cyclesProfit({ cycles: 10, lotsPerLevel: 2, step: 0.5, top: 100, bottom: 28.5, contract: 0.1 }) - 20 * (0.05 - 2 * 64.25 * 0.1 * 0.000236)) < 1e-9);
+// one pass: every level bought once and sold one step higher, fees at the prices really traded (checked level by level)
+{
+  const brute = (top, step, n, c, L) => { let t = 0; for (let i = 0; i < n; i++) { const buy = top - i * step; t += L * (step * c - (buy + buy + step) * c * FEE_RATE); } return t; };
+  for (const [top, step, n, c, L] of [[100, 1, 77, 0.1, 1], [18, 0.3, 31, 1, 1], [100, 0.5, 144, 0.1, 2], [10, 1, 1, 1, 1]]) {
+    assert.ok(Math.abs(onePassNet({ top, step, levels: n, contract: c, lotsPerLevel: L }) - brute(top, step, n, c, L)) < 1e-9, `one pass ${top} ${step} ${n}`);
+  }
+  assert.ok(Math.abs(onePassNet({ top: 100, step: 1, levels: 77, contract: 0.1 }) - (7.7 - 9625 * 0.1 * FEE_RATE)) < 1e-9);   // 7.47 on your SOXL screen
+  assert.equal(onePassNet({ top: 100, step: 1, levels: 0, contract: 0.1 }), 0);
+}
+// SOXL plan worked by hand: 100 down to 24, step 1, lot 0.1, 4.5x -> 77 levels, worth 477.4, loss 292.6, keep (292.6 + 184.8/4.5) * 1.1
+{
+  const c = calcCapital({ top: 100, bottom: 24, step: 1, lotsPerLevel: 1, contract: 0.1, leverage: 4.5 });
+  assert.equal(c.levels, 77); assert.equal(c.lots, 77);
+  assert.ok(Math.abs(c.value - 477.4) < 1e-9 && Math.abs(c.paperLoss - 292.6) < 1e-9 && Math.abs(c.atBottom - 184.8) < 1e-9);
+  assert.ok(Math.abs(c.keep - (292.6 + 184.8 / 4.5) * 1.1) < 1e-9);
+}
+// return %, per day and the period names
+assert.equal(returnPct(66.06, 183), 36.1); assert.equal(returnPct(88.54, 246), 35.99); assert.equal(returnPct(10, 0), null);
+assert.equal(perDay(57.47, 30), 57.47 / 30); assert.equal(perDay(5, 0), null);
+assert.equal(periodName('30'), '30 days'); assert.equal(periodName(365), '12 months'); assert.equal(periodName('1'), '1 day'); assert.equal(periodName('90'), '3 months');
 
 assert.equal(daysAtPace(3600, 600, 30), 180); assert.equal(daysAtPace(3600, 600, 30, 2), 90); assert.equal(daysAtPace(10, 0, 30), null);
 assert.equal(span(1), 'about a day'); assert.equal(span(45), 'about 45 days'); assert.equal(span(180), 'about 6 months'); assert.equal(span(900), 'about 2.5 years');
@@ -85,7 +102,6 @@ assert.equal(dueNow([[10, 9], [12, 9], [11, 9]], 11), 2);
 assert.equal(dueNow([[10, 9]], null), 0);
 
 assert.equal(ago(30), 'just now'); assert.equal(ago(600), '10 min'); assert.equal(ago(7200), '2 h'); assert.equal(ago(400000), '5 d');
-assert.equal(bucketLabel(0, 'hour'), '05:30'); assert.equal(bucketLabel(0, 'day'), '01/01');
 // sells-out total: banked 10 + two held lots (buy 9 sell 10, buy 8 sell 9) at lot size 0.1, fees on both legs
 {
   const want = 10 + 2 * 1 * 0.1 - (10 + 9 + 9 + 8) * 0.1 * FEE_RATE;

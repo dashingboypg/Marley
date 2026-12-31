@@ -1,6 +1,7 @@
 // Pure helpers for the Meryl app. No React in here, so they can be tested with plain node.
+// The money formulas here are the same ones as in formulas.py on the server (read its header for the maths).
 
-export const FEE_RATE = 0.0002 * 1.18;      // 0.02% maker + 18% GST, per side (same as the bot)
+export const FEE_RATE = 0.0002 * 1.18;      // 0.02% maker + 18% GST, per side, the same for every instrument (same as the bot)
 
 export const num = (v, d = null) => {
   const x = typeof v === 'number' ? v : parseFloat(String(v ?? '').replace(/,/g, ''));
@@ -155,13 +156,6 @@ export const ago = (sec) => {
   return Math.round(sec / 86400) + ' d';
 };
 
-export const bucketLabel = (t, per) => {
-  const d = new Date((t + 19800) * 1000);          // India time
-  const p = (n) => String(n).padStart(2, '0');
-  if (per === 'day') return `${p(d.getUTCDate())}/${p(d.getUTCMonth() + 1)}`;
-  return `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
-};
-
 // the plan for a buy range: the whole range, or fewer levels if a max capital is set (blank = whole range).
 // Buying goes down from the top, so the money decides where the bottom ends up.
 export function planRange({ top, bottom, step, lotsPerLevel, contract, leverage, maxCapital, cushion = 0.1 }) {
@@ -184,11 +178,22 @@ export function planRange({ top, bottom, step, lotsPerLevel, contract, leverage,
 // money left after the other bots' possible needs and this plan
 export const moneyLeft = ({ balance, reserve, keep }) => (balance === null || balance === undefined ? null : balance - (reserve || 0) - keep);
 
-// profit if every lot in the range is bought once and sold once, after fees (fees taken at the middle price of the range)
-export const onePassProfit = ({ lots, step, top, bottom, contract }) => lots * cycleNet(step, (top + bottom) / 2, contract);
+// profit if every level of the range is bought once and sold one step higher, after fees at the prices really traded:
+// the buy and sell prices of all levels add up to 2*N*Top - s*N*(N-2)
+export function onePassNet({ top, step, levels, contract, lotsPerLevel = 1 }) {
+  if (!(levels > 0) || !(step > 0)) return 0;
+  const vol = 2 * levels * top - step * levels * (levels - 2);
+  return lotsPerLevel * (levels * step * contract - vol * contract * FEE_RATE);
+}
 
-// profit from `cycles` finished grid cycles at `lotsPerLevel` lots per level
-export const cyclesProfit = ({ cycles, lotsPerLevel, step, top, bottom, contract }) => cycles * lotsPerLevel * cycleNet(step, (top + bottom) / 2, contract);
+// estimated return in %: profit over the capital it needed (null when there is no capital)
+export const returnPct = (profit, capital) => (capital > 0 ? Math.round((10000 * profit) / capital) / 100 : null);
+
+// profit per day over the days of history really available
+export const perDay = (profit, days) => (days > 0 ? profit / days : null);
+
+// "30" -> "30 days", "365" -> "12 months"
+export const periodName = (days) => ({ 1: '1 day', 7: '7 days', 14: '14 days', 30: '30 days', 90: '3 months', 180: '6 months', 365: '12 months' }[Number(days)] || `${days} days`);
 
 // what the bot will have made when every lot it holds sells at its own sell price (after fees):
 // banked profit now + for each held lot (sell - buy) x lot size, less the fees of its buy and its sell.

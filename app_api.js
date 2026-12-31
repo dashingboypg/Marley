@@ -53,12 +53,12 @@ export const api = {
   stop: (name) => call('POST', `/api/bots/${enc(name)}/stop`, { confirm: name }),
   stopKeep: (name) => call('POST', `/api/bots/${enc(name)}/stop-keep-orders`, { confirm: name }),
   saveSettings: (name, settings) => call('PUT', `/api/bots/${enc(name)}/settings`, { settings }),
-  moves: (symbol, size, days, per) =>
-    call('GET', `/api/moves?symbol=${enc(symbol)}&size=${enc(size)}&days=${enc(days)}&per=${enc(per)}`, undefined, 240000),
+  moves: (symbol, size, days, candle, bottom, levels) =>
+    call('GET', `/api/moves?symbol=${enc(symbol)}&size=${enc(size)}&days=${enc(days)}&candle=${enc(candle)}${bottom ? `&bottom=${enc(bottom)}` : ''}${levels ? `&levels=${enc(levels)}` : ''}`, undefined, 240000),
   plan: (name, symbol, isNew) =>
     call('GET', `/api/bots/${enc(name)}/plan${symbol ? `?symbol=${enc(symbol)}${isNew ? '&new=1' : ''}` : ''}`),
-  replay: (symbol, stepPct, levels, days) =>
-    call('GET', `/api/plan/replay?symbol=${enc(symbol)}&step_pct=${enc(stepPct)}&levels=${enc(levels)}&days=${enc(days)}`, undefined, 240000),
+  replay: (symbol, step, levels, bottom, days) =>
+    call('GET', `/api/plan/replay?symbol=${enc(symbol)}&step=${enc(step)}&levels=${enc(levels)}&bottom=${enc(bottom)}&days=${enc(days)}`, undefined, 240000),
   cloneAccount: (from, label, symbol) => call('POST', '/api/accounts/clone', { from, label, symbol }),
   daily: (days) => call('GET', `/api/daily?days=${enc(days)}`),
   dailyBot: (name, days) => call('GET', `/api/bots/${enc(name)}/daily?days=${enc(days)}`),

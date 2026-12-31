@@ -26,6 +26,9 @@ from typing import Callable, Dict, List, Optional
 
 from flask import Flask, jsonify, request, g
 from botstore import BotStore
+from candles import RES_SECONDS
+from formulas import (CANDLE_SIZES, DEFAULT_CANDLE, history_days, keep_at_least, replay_plan,
+                      simulate_grid)
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
 log = logging.getLogger("marley.api")
@@ -467,62 +470,38 @@ def record_all(users=None):
 
 
 # ------------------------------------------------------------------ move counting (public candles)
-def simulate_grid(candles, size: float, bucket: int, anchor: Optional[float] = None, max_levels: Optional[int] = None) -> dict:
-    """Replay a long-only grid on the candles, along open-low-high-close paths.
-
-    The grid starts at the first price (the anchor). It buys one lot at every level below the anchor
-    as the price falls through it, and sells that lot one step above where it was bought. Nothing is
-    ever bought above the anchor, so climbs above it earn nothing, exactly as the bot behaves.
-    Because the lots held are always the levels 1..m below the anchor, one number (m) is enough.
-    Returns the number of buys and sells per time bucket, the finished cycles, the most lots held at once
-    and the lots still held at the end."""
-    eps = 1e-9
-    anchor = candles[0][1] if anchor is None else anchor
-    m = peak = cycles = 0
-    vol = 0.0                                              # buy price + sell price, added up over every finished cycle (for fees)
-    out, cur, n = [], None, 0
-    for t, o, h, l, c in candles:
-        b = t - t % bucket
-        if cur is None:
-            cur = b
-        if b != cur:
-            out.append([cur, n])
-            cur, n = b, 0
-        for p in ([o, l, h, c] if c >= o else [o, h, l, c]):
-            d = (anchor - p) / size
-            down = int(math.floor(d + eps))
-            if max_levels is not None:
-                down = min(down, max_levels)               # the planned range ends here: nothing is bought below it
-            if down > m:                                   # price fell through new levels: buy those lots
-                n += down - m
-                m = down
-                peak = max(peak, m)
-            else:
-                keep = max(0, int(math.ceil(d - eps)))     # price rose: lots whose sell level is reached are sold
-                if keep < m:
-                    n += m - keep
-                    cycles += m - keep
-                    vol += (m - keep) * 2 * anchor - size * (m * m - keep * keep)
-                    m = keep
-    if cur is not None:
-        out.append([cur, n])
-    return {"buckets": out, "cycles": cycles, "max_lots": peak, "held_end": m, "anchor": anchor, "cycle_vol": vol}
-
-
-def moves_report(candles, size: float, bucket: int, keep_buckets: int = 60) -> dict:
-    sim = simulate_grid(candles, size, bucket)
-    rows = sim["buckets"]
+def moves_report(candles, size: float, bottom: Optional[float] = None, max_levels: Optional[int] = None) -> dict:
+    """Moves and cycles of a grid with step `size` replayed on the candles (start price = the first candle's open)."""
+    sim = replay_plan(candles, size, max_levels, bottom)
     hi = max(c[2] for c in candles)
     lo = min(c[3] for c in candles)
-    return {"moves": sum(r[1] for r in rows), "cycles": sim["cycles"], "max_lots": sim["max_lots"],
+    return {"moves": sim["moves"], "cycles": sim["cycles"], "max_lots": sim["max_lots"],
             "held_end": sim["held_end"], "anchor": sim["anchor"], "cycle_vol": round(sim["cycle_vol"], 4), "high": hi, "low": lo,
             "range_pct": round(100 * (hi - lo) / lo, 2) if lo else None,
-            "first": candles[0][1], "last": candles[-1][4], "buckets": rows[-keep_buckets:]}
+            "first": candles[0][1], "last": candles[-1][4],
+            "buckets": []}                              # no chart any more; kept empty so older app builds still open
 
 
-def candle_resolution(days: float) -> str:
-    """1 minute candles are exact but slow to fetch; longer looks use coarser candles."""
-    return "1m" if days <= 30 else "5m" if days <= 92 else "15m"
+def get_candles(candle_fetcher, sym: str, res: str, days: float):
+    """Candles for the last `days` days at one candle size, from Delta (finished chunks are kept on disk)."""
+    end = int(time.time())
+    if candle_fetcher:
+        return candle_fetcher(sym, res, end - int(days * 86400), end)
+    from candles import fetch_candles
+    return fetch_candles(sym, res, end - int(days * 86400), end, cache_dir=os.path.join(API_DIR, "candles"))
+
+
+def purge_old_candle_files(folder: Optional[str] = None) -> int:
+    """1 minute candles are no longer used anywhere: remove any saved copies."""
+    folder = folder or os.path.join(API_DIR, "candles")
+    n = 0
+    for p in glob.glob(os.path.join(folder, "*_1m_*.json")):
+        try:
+            os.remove(p)
+            n += 1
+        except OSError:
+            pass
+    return n
 
 
 def real_account_view(api_key: str, api_secret: str) -> dict:
@@ -563,7 +542,7 @@ def projected_need(held: int, entry: float, price: float, step: float, max_posit
     loss = contract * (held * max(0.0, entry - low) + sum(x - low for x in levels))
     margin = value / leverage if leverage > 0 else value                      # locked when the lots are bought
     at_bottom = contract * (held + len(levels)) * low                         # the same lots valued at the lowest price
-    keep = (loss + (at_bottom / leverage if leverage > 0 else at_bottom)) * (1 + cushion)
+    keep = keep_at_least(loss, at_bottom, leverage, cushion)
     return {"margin": round(margin, 2), "loss": round(loss, 2), "keep": round(keep, 2),
             "lots": held + len(levels), "lowest": round(low, 6)}
 
@@ -578,6 +557,8 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
                fills_view: Callable = real_fills) -> Flask:
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 32 * 1024
+    if candle_fetcher is None:
+        purge_old_candle_files()                         # 1 minute candles are gone from the app: drop their saved copies
     ser = URLSafeTimedSerializer(sign_key or _signing_key(), salt="marley-login")
     fails: Dict[str, list] = {}                          # key -> [count, locked_until]
     state = {"sec": BotStore(secrets_client, lambda: BASE) if secrets_client is not None else None, "inst": (0, [])}
@@ -1258,34 +1239,33 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
     @app.get("/api/plan/replay")
     @auth
     def plan_replay():
+        """The plan (the exact step you set, a floor and a number of levels) replayed on real past prices,
+        always on 3 minute candles, starting the way the bot starts: at the first price."""
         sym = request.args.get("symbol", "").upper()
         if not SYM_RE.match(sym):
             return err("bad symbol")
+        if "step_pct" in request.args:
+            return err("This app version is out of date: install the newest one.")
         try:
-            step_pct = float(request.args.get("step_pct", "0"))
+            step = float(request.args.get("step", "0"))
             levels = int(float(request.args.get("levels", "0")))
             days = float(request.args.get("days", "30"))
+            bottom = float(request.args["bottom"]) if request.args.get("bottom") not in (None, "") else None
         except ValueError:
-            return err("step_pct, levels and days must be numbers")
-        if not (0.001 <= step_pct <= 50) or not (1 <= levels <= 5000) or not (0 < days <= 366):
-            return err("step_pct must be 0.001 to 50, levels 1 to 5000, days up to 366")
-        res = candle_resolution(days)
-        end = int(time.time())
+            return err("step, bottom, levels and days must be numbers")
+        if not (step > 0) or not (1 <= levels <= 5000) or not (0 < days <= 366) or (bottom is not None and not (bottom > 0)):
+            return err("step must be above 0, levels 1 to 5000, days up to 366")
+        res = DEFAULT_CANDLE
         try:
-            if candle_fetcher:
-                cs = candle_fetcher(sym, res, end - int(days * 86400), end)
-            else:
-                from candles import fetch_candles
-                cs = fetch_candles(sym, res, end - int(days * 86400), end, cache_dir=os.path.join(API_DIR, "candles"))
+            cs = get_candles(candle_fetcher, sym, res, days)
         except Exception as e:
             return err(f"could not get candles: {type(e).__name__}", 502)
         if not cs:
             return err("no candles for that symbol", 404)
-        first = cs[0][1]
-        size = first * step_pct / 100                       # the same step in % of price, so old prices compare fairly
-        sim = simulate_grid(cs, size, 86400, anchor=first + size, max_levels=levels)
-        return jsonify({"symbol": sym, "days": days, "res": res, "cycles": sim["cycles"], "max_lots": sim["max_lots"],
-                        "held_end": sim["held_end"], "first": first, "step_used": round(size, 8)})
+        sim = replay_plan(cs, step, levels, bottom)
+        return jsonify({"symbol": sym, "days": days, "res": res, "cycles": sim["cycles"], "cycle_vol": round(sim["cycle_vol"], 4),
+                        "max_lots": sim["max_lots"], "held_end": sim["held_end"], "first": cs[0][1], "anchor": sim["anchor"],
+                        "history_days": round(history_days(cs, RES_SECONDS[res]), 2)})
 
     # ---- a new bot on an account the user already has (same keys, another instrument)
     @app.post("/api/accounts/clone")
@@ -1339,29 +1319,26 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
         try:
             size = float(request.args.get("size", "1"))
             days = float(request.args.get("days", "7"))
-            per = request.args.get("per", "day")
+            bottom = float(request.args["bottom"]) if request.args.get("bottom") not in (None, "") else None
+            levels = int(float(request.args["levels"])) if request.args.get("levels") not in (None, "") else None
         except ValueError:
-            return err("size and days must be numbers")
+            return err("size, days, bottom and levels must be numbers")
         if not (size > 0) or not (0 < days <= 366):
             return err("size must be above 0 and days between 0 and 366")
-        bucket = {"5m": 300, "15m": 900, "hour": 3600, "day": 86400}.get(per)
-        if not bucket:
-            return err("per must be 5m, 15m, hour or day")
-        res = candle_resolution(days)
-        end = int(time.time())
+        if (bottom is not None and not (bottom > 0)) or (levels is not None and not (1 <= levels <= 100000)):
+            return err("bottom must be above 0 and levels 1 or more")
+        res = request.args.get("candle", DEFAULT_CANDLE)
+        if res not in CANDLE_SIZES:
+            return err("candle must be one of " + ", ".join(CANDLE_SIZES))
         try:
-            if candle_fetcher:
-                cs = candle_fetcher(sym, res, end - int(days * 86400), end)
-            else:
-                from candles import fetch_candles
-                cs = fetch_candles(sym, res, end - int(days * 86400), end,
-                                   cache_dir=os.path.join(API_DIR, "candles"))
+            cs = get_candles(candle_fetcher, sym, res, days)
         except Exception as e:
             return err(f"could not get candles: {type(e).__name__}", 502)
         if not cs:
             return err("no candles for that symbol", 404)
-        rep = moves_report(cs, size, bucket)
-        rep.update({"symbol": sym, "size": size, "days": days, "per": per, "res": res})
+        rep = moves_report(cs, size, bottom, levels)
+        rep.update({"symbol": sym, "size": size, "days": days, "res": res,
+                    "history_days": round(history_days(cs, RES_SECONDS[res]), 2)})
         return jsonify(rep)
 
     return app

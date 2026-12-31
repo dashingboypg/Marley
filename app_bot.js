@@ -110,8 +110,9 @@ export default function Bot({ names, selected, setSelected, row, act, busy, refr
   const fl = ready && st ? freeLots({ target, netProfit: st.net, price, contract, cycleProfit: cyc }) : null;
   const orderSz = Math.max(1, num(s.Order_Size, 1));
   const capVal = (k, dflt) => (cap[k] !== '' ? cap[k] : dflt);
+  const capTop = num(capVal('top', price ? String(Math.round(price * 100) / 100) : '')), capBottom = num(capVal('bottom', ''));
   const calc = ready ? calcCapital({
-    top: num(capVal('top', price ? String(Math.round(price * 100) / 100) : '')), bottom: num(capVal('bottom', '')),
+    top: capTop, bottom: capBottom,
     step: num(capVal('step', s.Step)), lotsPerLevel: Math.max(1, num(capVal('lots', String(orderSz)), 1)), contract, leverage: lev,
   }) : null;
   const dl = info && info.delta && !info.delta.error ? info.delta : null;       // what Delta really holds
@@ -247,7 +248,7 @@ export default function Bot({ names, selected, setSelected, row, act, busy, refr
           calc.keep === null ? null : h(View, null,
             h(Label, null, 'Keep at least'),
             h(Big, { color: C.sky }, money(calc.keep, 0)),
-            h(T, { color: C.dim, size: 12, style: { marginTop: 4 } }, `Loss at the bottom plus margin on the lots at their bottom value, plus 10%, at ${lev}x leverage.`)))
+            h(T, { color: C.dim, size: 12, style: { marginTop: 4 } }, `To trade the whole range ${px(capTop)} to ${px(capBottom)}: loss at the bottom plus margin on the lots at their bottom value, plus 10%, at ${lev}x leverage.`)))
           : h(T, { color: C.dim, size: 13 }, 'Fill the bottom price (below the top) to see the result.')) : null,
 
       // ---- next orders
