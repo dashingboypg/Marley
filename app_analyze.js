@@ -7,6 +7,7 @@ import InstrumentPicker, { loadInstruments } from './picker';
 import { num, money, px, cyclesNet, gridCapital, returnPct, periodName } from './logic';
 
 const DAYS = [['1', '1'], ['7', '7'], ['14', '14'], ['30', '30'], ['90', '3 months'], ['180', '6 months'], ['365', '12 months']];
+const OLD_SERVER = 'The server is out of date: update it, then count again.';
 const CANDLES = [['3m', '3 min'], ['5m', '5 min'], ['15m', '15 min'], ['1h', 'Hour'], ['1d', 'Day']];
 
 export default function Analyze({ symbols, names }) {
@@ -39,12 +40,16 @@ export default function Analyze({ symbols, names }) {
     })();
   }, [(names || []).join(','), (symbols || []).join(',')]);
 
+  // the settings a result is counted with; if any changes afterwards the result is marked old
+  const stamp = () => ({ sym: symbol.trim().toUpperCase(), size: num(size), lots: Math.max(1, Math.round(num(orderSize, 1))), days, candle, bottom: num(bottom) || 0, most: num(mostLots) || 0 });
+
   async function run() {
     const sym = symbol.trim().toUpperCase();
     const sz = num(size);
     if (!sym || !(sz > 0)) { setErr('Give a symbol and a move size above 0.'); return; }
     setBusy(true); setErr(''); setRep(null); setCmp(null);
-    try { setRep(await api.moves(sym, sz, days, candle, num(bottom) > 0 ? num(bottom) : '', num(mostLots) > 0 ? Math.round(num(mostLots) / lots) || 1 : '')); } catch (e) { setErr(e.message); } finally { setBusy(false); }
+    const p = stamp();
+    try { setRep({ ...(await api.moves(sym, sz, days, candle, num(bottom) > 0 ? num(bottom) : '', num(mostLots) > 0 ? Math.round(num(mostLots) / lots) || 1 : '')), _p: p }); } catch (e) { setErr(e.message); } finally { setBusy(false); }
   }
 
   // the same days and candles tried with a few other steps, so you can see which step returns most
@@ -53,16 +58,20 @@ export default function Analyze({ symbols, names }) {
     const base = num(size);
     if (!sym2 || !(base > 0)) { setErr('Give a symbol and a move size above 0.'); return; }
     if (!contract) { setErr('Fill in the lot size first.'); return; }
-    setBusy(true); setErr(''); setCmp([]);
+    setBusy(true); setErr('');
+    const p0 = stamp();
+    setCmp({ p: p0, rows: [] });
     try {
       const steps = [0.5, 0.75, 1, 1.5, 2].map((m) => Math.round(base * m * 1e6) / 1e6).filter((v, i, a2) => v > 0 && a2.indexOf(v) === i);
       const rows = [];
       for (const st of steps) {
-        const r = await api.moves(sym2, st, days, candle, num(bottom) > 0 ? num(bottom) : '', num(mostLots) > 0 ? Math.round(num(mostLots) / lots) || 1 : '');
+        const same = rep && !stale && st === num(size) && rep.cycle_vol !== undefined;          // the step already counted above: use that very run
+        const r = same ? rep : await api.moves(sym2, st, days, candle, num(bottom) > 0 ? num(bottom) : '', num(mostLots) > 0 ? Math.round(num(mostLots) / lots) || 1 : '');
+        if (r.cycle_vol === undefined) throw new Error(OLD_SERVER);
         const p = cyclesNet({ cycles: r.cycles, vol: r.cycle_vol, lotsPerLevel: lots, step: st, contract });
         const cap = gridCapital({ anchor: r.anchor, step: st, lots: r.max_lots, contract, lotsPerLevel: lots });
         rows.push({ step: st, cycles: r.cycles, profit: p, cap, ret: returnPct(p, cap) });
-        setCmp([...rows]);
+        setCmp({ p: p0, rows: [...rows] });
       }
     } catch (e2) { setErr(e2.message); } finally { setBusy(false); }
   }
@@ -71,12 +80,18 @@ export default function Analyze({ symbols, names }) {
   const known = memo.contract[sym] || null;
   const contract = known || num(lotSize) || null;
   const lots = Math.max(1, Math.round(num(orderSize, 1)));
-  const e = rep && contract ? { cycles: rep.cycles } : null;
-  const net = e ? cyclesNet({ cycles: e.cycles, vol: rep.cycle_vol, lotsPerLevel: lots, step: num(size), contract }) : null;
-  const maxLots = rep ? rep.max_lots * lots : 0;
-  const maxCap = rep && contract ? gridCapital({ anchor: rep.anchor, step: num(size), lots: rep.max_lots, contract, lotsPerLevel: lots }) : 0;
+  const cur = stamp();
+  const stale = !!(rep && rep._p && JSON.stringify(rep._p) !== JSON.stringify(cur));       // settings changed after counting
+  const P = rep && rep._p ? rep._p : cur;                                                   // always show a result with the settings it was counted with
+  const oldServer = !!(rep && rep.cycle_vol === undefined);
+  const e = rep && contract && !oldServer ? { cycles: rep.cycles } : null;
+  const net = e ? cyclesNet({ cycles: e.cycles, vol: rep.cycle_vol, lotsPerLevel: P.lots, step: P.size, contract }) : null;
+  const maxLots = rep ? rep.max_lots * P.lots : 0;
+  const maxCap = rep && contract ? gridCapital({ anchor: rep.anchor, step: P.size, lots: rep.max_lots, contract, lotsPerLevel: P.lots }) : 0;
   const ret = e ? returnPct(net, maxCap) : null;
-  const shortHist = rep && rep.history_days && rep.history_days < num(days) - 1 ? Math.max(1, Math.round(rep.history_days)) : 0;
+  const shortHist = rep && rep.history_days && rep.history_days < num(P.days) - 1 ? Math.max(1, Math.round(rep.history_days)) : 0;
+  const heldLoss = e && rep.held_cost !== undefined ? (rep.held_cost - rep.held_end * rep.last) * contract * P.lots : null;
+  const cmpRows = cmp && cmp.rows ? cmp.rows : [];
 
   return h(ScrollView, { style: { flex: 1 }, contentContainerStyle: { padding: PAD }, keyboardShouldPersistTaps: 'handled' },
     h(Card, null,
@@ -97,21 +112,23 @@ export default function Analyze({ symbols, names }) {
       h(Gap, { n: 8 }),
       h(Btn, { title: 'Compare steps', kind: 'ghost', onPress: compare, disabled: busy })),
     h(Msg, { kind: 'error' }, err),
-    cmp && cmp.length ? h(Card, null,
-      h(Label, null, `Return by step, ${periodName(days)}`),
+    cmpRows.length ? h(Card, null,
+      h(Label, null, `Return by step, ${periodName(cmp.p.days)}`),
       h(Gap, { n: 6 }),
       h(Row, null, ['Step', 'Cycles', 'Profit', 'Return'].map((t) => h(View, { key: t, style: { flex: 1 } }, h(Label, null, t)))),
-      cmp.map((r) => {
-        const best = cmp.length > 1 && r.ret !== null && r.ret === Math.max(...cmp.map((x) => (x.ret === null ? -Infinity : x.ret)));
+      cmpRows.map((r) => {
+        const best = cmpRows.length > 1 && r.ret !== null && r.ret === Math.max(...cmpRows.map((x) => (x.ret === null ? -Infinity : x.ret)));
         return h(Row, { key: String(r.step), style: { marginTop: 6 } },
           h(View, { style: { flex: 1 } }, h(T, { bold: true }, String(r.step))),
           h(View, { style: { flex: 1 } }, h(T, null, String(r.cycles))),
           h(View, { style: { flex: 1 } }, h(T, { color: C.green }, money(r.profit, 2))),
           h(View, { style: { flex: 1 } }, h(T, { bold: true, color: best ? C.sky : undefined }, r.ret === null ? '-' : r.ret + '%')));
       }),
-      h(T, { color: C.dim, size: 12, style: { marginTop: 8 } }, 'Same days, candles and limits for each step. The highest return is in blue. Past prices are a guide, not a promise.')) : null,
+      h(T, { color: C.dim, size: 12, style: { marginTop: 8 } }, 'Same days, candles and limits for each step. The highest return is in blue. The smallest steps count moves inside each 3 minute candle and ignore order delays, so trust them least. Past prices are a guide, not a promise.')) : null,
     busy ? h(Spin) : null,
-    rep ? h(View, null,
+    rep ? h(View, { style: stale ? { opacity: 0.45 } : null },
+      stale ? h(Msg, null, 'You changed a setting after this was counted. Press Count the moves again.') : null,
+      oldServer ? h(Msg, { kind: 'error' }, OLD_SERVER) : null,
       h(Card, null,
         h(Row, null,
           h(View, { style: { flex: 1 } }, h(Label, null, 'Moves'), h(Big, { color: C.sky }, String(rep.moves))),
@@ -129,8 +146,9 @@ export default function Analyze({ symbols, names }) {
         h(Row, null,
           h(View, { style: { flex: 1 } }, h(Label, null, 'Max lots'), h(T, { bold: true, size: 18 }, String(maxLots))),
           h(View, { style: { flex: 1 } }, h(Label, null, 'Max capital'), h(T, { bold: true, size: 18 }, money(maxCap, 0))),
-          h(View, { style: { flex: 1 } }, h(Label, null, 'Held at end'), h(T, { bold: true, size: 18 }, String(rep.held_end * lots)))),
-        ret === null ? null : h(T, { color: C.sky, bold: true, style: { marginTop: 10 } }, `Estimated return ${ret}% on max capital, ${periodName(days)}${shortHist ? `, only ${shortHist} day${shortHist === 1 ? '' : 's'} of history` : ''}`),
+          h(View, { style: { flex: 1 } }, h(Label, null, 'Held at end'), h(T, { bold: true, size: 18 }, String(rep.held_end * P.lots)))),
+        ret === null ? null : h(T, { color: C.sky, bold: true, style: { marginTop: 10 } }, `Estimated return ${ret}% on max capital, ${periodName(P.days)}${shortHist ? `, only ${shortHist} day${shortHist === 1 ? '' : 's'} of history` : ''}`),
+        heldLoss === null ? null : h(T, { color: C.dim, size: 13, style: { marginTop: 6 } }, `At the end ${rep.held_end * P.lots} lots are still held. At ${px(rep.last)} they are ${heldLoss >= 0 ? 'down' : 'up'} ${money(Math.abs(heldLoss), 0)} on paper.`),
         rep.res === '1h' || rep.res === '1d' ? h(T, { color: C.dim, size: 12, style: { marginTop: 6 } }, 'Big candles hide the moves inside them, so this counts fewer cycles than really happen.') : null) :
         h(Card, null, h(Field, { label: 'One lot = how much of the underlying?', value: lotSize, onChangeText: setLotSize, keyboard: 'decimal-pad' })),
       null) : null);

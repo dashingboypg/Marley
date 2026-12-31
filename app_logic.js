@@ -133,6 +133,13 @@ export function calcCapital({ top, bottom, step, lotsPerLevel, contract, leverag
   return { levels, lots, value, paperLoss, margin, atBottom, keep, lowest: top - (levels - 1) * step };
 }
 
+// loss on today's price if the price had come down from Top: the lots at levels above it are held, each at a loss
+export function paperLossAt({ top, step, levels, price, contract, lotsPerLevel = 1 }) {
+  if (!(price > 0) || !(step > 0) || !(top > price) || !(levels > 0)) return { loss: 0, levels: 0, lots: 0 };
+  const m = Math.min(levels, Math.ceil((top - price) / step - 1e-9));
+  return { loss: contract * lotsPerLevel * (m * (top - price) - step * m * (m - 1) / 2), levels: m, lots: m * lotsPerLevel };
+}
+
 // days to finish `cyclesLeft` lot-cycles at the pace the grid showed over `days` (cycles counted for one lot per level)
 export const daysAtPace = (cyclesLeft, gridCycles, days, lotsPerLevel = 1) =>
   gridCycles > 0 && days > 0 ? Math.ceil(cyclesLeft / (gridCycles / days * lotsPerLevel)) : null;

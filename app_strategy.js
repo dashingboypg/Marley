@@ -4,7 +4,7 @@ import { C, PAD } from './theme';
 import { h, Card, Row, Label, Big, T, Btn, Chip, Field, Msg, Gap, Spin } from './ui';
 import { api, memo } from './api';
 import InstrumentPicker from './picker';
-import { num, money, px, planRange, moneyLeft, onePassNet, cyclesNet, gridCapital, returnPct, periodName, perDay, span } from './logic';
+import { num, money, px, planRange, moneyLeft, paperLossAt, onePassNet, cyclesNet, gridCapital, returnPct, periodName, perDay, span } from './logic';
 
 const NEW = '__new__';
 const fix = (x) => String(Math.round(x * 1e8) / 1e8);
@@ -79,6 +79,8 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
         if (live) setRep((r) => ({ ...r, 30: a }));
         const y = await api.replay(symbol, step, levels, floorUsed, 365);
         if (live) setRep((r) => ({ ...r, 30: a, 365: y }));
+        const g = await api.rangeCycles(symbol, top, floorUsed, step, 365);
+        if (live) setRep((r) => ({ ...r, 30: a, 365: y, range: g }));
       } catch (e) { if (live) setRep((r) => ({ ...r, err: e.message })); }
     }, 900);
     return () => { live = false; clearTimeout(t); };
@@ -139,6 +141,13 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
     return { cycles: r.cycles, profit: p, perDay: perDay(p, real), ret: returnPct(p, cap), days, lots: r.max_lots * lotsPer, short: real < days - 1 ? Math.max(1, Math.round(real)) : 0 };
   };
   const e30 = est(r30, 30), e365 = est(r365, 365);
+  const rr = rep.range;
+  const eRange = rr && plan && contract ? (() => {
+    const p = cyclesNet({ cycles: rr.cycles, vol: rr.cycle_vol, lotsPerLevel: lotsPer, step, contract });
+    const real = Math.min(365, rr.history_days || 365);
+    return { cycles: rr.cycles, profit: p, perDay: perDay(p, real), lots: rr.max_lots * lotsPer, short: real < 364 ? Math.max(1, Math.round(real)) : 0 };
+  })() : null;
+  const atPrice = plan && plan.fits && contract && price ? paperLossAt({ top, step, levels: plan.levels, price, contract, lotsPerLevel: lotsPer }) : null;
   const pass = plan && plan.fits && contract ? onePassNet({ top, step, levels: plan.levels, contract, lotsPerLevel: lotsPer }) : 0;
   const retLine = (e) => (e.ret === null || e.ret === undefined ? null : h(T, { color: C.sky, size: 13 }, `Estimated return ${e.ret}% on max capital, ${periodName(e.days)}`));
   const since = (e, name) => (e.short ? `${name} (only ${e.short} day${e.short === 1 ? '' : 's'} of history)` : name);
@@ -190,10 +199,36 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
           h(Row, null,
             h(Stat, { label: 'Margin', value: money(plan.margin, 0) }),
             h(Stat, { label: 'Paper loss at bottom', value: money(plan.paperLoss, 0), color: C.red })),
+          atPrice ? h(View, null,
+            h(Gap, { n: 10 }),
+            h(Row, null,
+              h(Stat, { label: `Held at ${px(price)}`, value: `${atPrice.lots} lots` }),
+              h(Stat, { label: `Paper loss at ${px(price)}`, value: money(atPrice.loss, 0), color: C.red }))) : null,
           h(Gap, { n: 12 }),
           h(Label, null, 'Keep at least'),
           h(Big, { color: C.sky }, money(plan.keep, 0)),
           h(T, { color: C.dim, size: 12, style: { marginTop: 4 } }, `To trade the whole range ${px(top)} to ${px(bottomUsed)}: loss at the bottom plus margin on the lots at their bottom value, plus 10%. The lots cost the amount shown as Lots worth, which is the most they can lose.`))) : h(Card, null, h(T, { color: C.dim }, 'Fill the bottom price, step and leverage to see the capital needed.')),
+
+      plan && plan.fits ? h(Card, null,
+        h(Label, null, 'Estimated profit'),
+        h(Gap, { n: 6 }),
+        !rr && !rep.err ? h(T, { color: C.dim, size: 13 }, 'Counting the last 12 months in this range...') : null,
+        eRange ? h(View, null,
+          h(Label, null, 'This range, last 12 months'),
+          h(T, { style: { marginTop: 4 } }, `${since(eRange, 'Every level from ' + px(top) + ' to ' + px(bottomUsed))}: ${eRange.cycles} cycles, ${money(eRange.profit, 2)} (about ${money(eRange.perDay, 2)} a day), up to ${eRange.lots} lots held at once.`),
+          h(T, { color: C.dim, size: 12, style: { marginTop: 4 } }, 'A cycle is one lot bought at a level and sold one step higher. A level can do it again and again.')) : null,
+        h(T, { color: C.dim, size: 13, style: { marginTop: 8 } }, `For info, one pass (every lot bought and sold once): ${money(pass, 2)}.`),
+        h(Gap, { n: 10 }),
+        h(Label, null, 'Same plan replayed from today\'s price'),
+        rep.err ? h(T, { color: C.red, size: 13 }, rep.err) : null,
+        !r30 && !rep.err ? h(T, { color: C.dim, size: 13 }, 'Counting from past candles...') : null,
+        e30 ? h(T, { style: { marginTop: 4 } }, `${since(e30, 'Last 30 days')}: ${e30.cycles} cycles, ${money(e30.profit, 2)} (about ${money(e30.perDay, 2)} a day), up to ${e30.lots} lots held.`) : null,
+        e30 ? retLine(e30) : null,
+        r30 && !r365 && !rep.err ? h(T, { color: C.dim, size: 13 }, 'Checking the last 12 months...') : null,
+        e365 ? h(T, { style: { marginTop: 4 } }, `${since(e365, 'Last 12 months')}: ${e365.cycles} cycles, ${money(e365.profit, 2)} (about ${money(e365.perDay, 2)} a day), up to ${e365.lots} lots held.`) : null,
+        e365 ? retLine(e365) : null,
+        e365 && e365.perDay > 0 ? h(T, { color: C.sky, style: { marginTop: 6 } }, `A full pass of ${money(pass, 0)} at that pace takes ${span(Math.ceil(pass / e365.perDay))}.`) : null,
+        h(T, { color: C.dim, size: 12, style: { marginTop: 8 } }, 'The replay uses your exact step on the real prices (3 minute candles). It starts at the first price of each period, buys no lower than the floor and holds at most Max position. It is a guide from history, not a promise.')) : null,
 
       plan && plan.fits ? h(Card, null,
         h(Label, null, 'Money on the account'),
@@ -211,23 +246,6 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
         left !== null && left < 0 ? h(T, { color: C.red, size: 13, style: { marginTop: 8 } },
           `Short by about ${money(-left, 0)}. Raise the bottom price, use a bigger step, fewer lots, or set a max capital.`) : null,
         h(T, { color: C.dim, size: 12, style: { marginTop: 8 } }, 'What other bots may need is an estimate: margin on their lots plus the paper loss if each fills up to its Max Position (or its floor). Change the reserve if you know better.')) : null,
-
-      plan && plan.fits ? h(Card, null,
-        h(Label, null, 'Estimated profit'),
-        h(Gap, { n: 6 }),
-        h(Row, null,
-          h(Stat, { label: 'One pass (every lot bought and sold once)', value: money(pass, 2), color: C.green })),
-        h(Gap, { n: 10 }),
-        h(Label, null, 'Same plan replayed on past prices'),
-        rep.err ? h(T, { color: C.red, size: 13 }, rep.err) : null,
-        !r30 && !rep.err ? h(T, { color: C.dim, size: 13 }, 'Counting from past candles...') : null,
-        e30 ? h(T, { style: { marginTop: 4 } }, `${since(e30, 'Last 30 days')}: ${e30.cycles} cycles, ${money(e30.profit, 2)} (about ${money(e30.perDay, 2)} a day), up to ${e30.lots} lots held.`) : null,
-        e30 ? retLine(e30) : null,
-        r30 && !r365 && !rep.err ? h(T, { color: C.dim, size: 13 }, 'Checking the last 12 months...') : null,
-        e365 ? h(T, { style: { marginTop: 4 } }, `${since(e365, 'Last 12 months')}: ${e365.cycles} cycles, ${money(e365.profit, 2)} (about ${money(e365.perDay, 2)} a day), up to ${e365.lots} lots held.`) : null,
-        e365 ? retLine(e365) : null,
-        e365 && e365.perDay > 0 ? h(T, { color: C.sky, style: { marginTop: 6 } }, `A full pass of ${money(pass, 0)} at that pace takes ${span(Math.ceil(pass / e365.perDay))}.`) : null,
-        h(T, { color: C.dim, size: 12, style: { marginTop: 8 } }, 'The replay uses your exact step on the real prices (3 minute candles). It starts at the first price of each period, buys no lower than the floor and holds at most Max position. It is a guide from history, not a promise.')) : null,
 
       plan && plan.fits ? h(Card, null,
         h(Label, null, isNew ? 'Create the bot and start' : 'Start trading with this plan'),

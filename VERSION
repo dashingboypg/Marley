@@ -1,3 +1,3 @@
-Meryl build 2026-12-31b (Compare steps on Analyze; return line on Strategy; shared formulas; 3 min candles)
+Meryl build 2026-12-31c (12-month cycles in the range; paper loss at today's price; results keep their own settings; Compare steps; shared formulas)
 bot: clean start rebuilds grid; strict secret rows; plain-words Delta errors; held lots sell just above the price (no cost floor)
 app: grid-replay moves, 3/6/12 month look-back, capital calculator, live Delta view, invite sign-up, instrument picker

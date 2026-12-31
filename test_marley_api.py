@@ -775,3 +775,14 @@ def test_stop_after_lots_and_top_price_are_saved_or_blank():
     s = c.get("/api/bots/BhavuSox/settings", headers=h).get_json()["settings"]
     assert s["Stop_After_Lots"] == "" and s["Top_Price"] == ""
     assert c.put("/api/bots/BhavuSox/settings", headers=h, json={"settings": {"Stop_After_Lots": "0"}}).status_code == 400
+
+
+def test_range_endpoint_counts_cycles_of_the_whole_range():
+    cs = [(0, 10, 10, 8, 8), (180, 8, 10, 8, 10)]
+    app = m.create_app(secrets_client=FakeSecrets(), candle_fetcher=lambda sym, res, a, b: cs, sign_key="test-key")
+    c = app.test_client(); _, h = login(c)
+    j = c.get("/api/plan/range?symbol=ETHUSD&top=10&bottom=8&step=1&days=365", headers=h).get_json()
+    assert j["cycles"] == 2 and j["levels"] == 3 and j["max_lots"] == 2 and "history_days" in j
+    assert c.get("/api/plan/range?symbol=ETHUSD&top=8&bottom=10&step=1", headers=h).status_code == 400
+    assert c.get("/api/plan/range?symbol=ETHUSD&top=10&bottom=8&step=0", headers=h).status_code == 400
+    assert c.get("/api/moves?symbol=ETHUSD&size=1&days=7", headers=h).get_json()["held_cost"] >= 0

@@ -107,13 +107,13 @@ def test_app_formulas_equal_the_server_formulas_on_random_plans(tmp_path):
         plans.append({"top": top, "bottom": bottom, "step": step, "L": rnd.randint(1, 4), "c": rnd.choice([0.1, 1, 0.01, 0.001]),
                       "lev": rnd.choice([1, 2, 4.5, 20, 50]), "cycles": rnd.randint(0, 900), "vol": rnd.uniform(0, 20000)})
     js = tmp_path / "check.mjs"
-    js.write_text("import { calcCapital, onePassNet, cyclesNet, gridCapital, returnPct, perDay } from '" + HERE.replace("\\", "/") + "/app_logic.js';\n"
+    js.write_text("import { calcCapital, paperLossAt, onePassNet, cyclesNet, gridCapital, returnPct, perDay } from '" + HERE.replace("\\", "/") + "/app_logic.js';\n"
                   "import fs from 'fs';\nconst plans = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));\n"
                   "console.log(JSON.stringify(plans.map((p) => { const c = calcCapital({ top: p.top, bottom: p.bottom, step: p.step, lotsPerLevel: p.L, contract: p.c, leverage: p.lev });\n"
                   "  return { c, one: c ? onePassNet({ top: p.top, step: p.step, levels: c.levels, contract: p.c, lotsPerLevel: p.L }) : null,\n"
                   "    net: cyclesNet({ cycles: p.cycles, vol: p.vol, lotsPerLevel: p.L, step: p.step, contract: p.c }),\n"
                   "    cap: gridCapital({ anchor: p.top, step: p.step, lots: Math.min(5, c ? c.levels : 0), contract: p.c, lotsPerLevel: p.L }),\n"
-                  "    ret: returnPct(p.cycles, 100 + p.vol), day: perDay(p.vol, 7) }; })));\n")
+                  "    cmp: paperLossAt({ top: p.top, step: p.step, levels: c ? c.levels : 0, price: p.bottom + (p.top - p.bottom) * 0.4, contract: p.c, lotsPerLevel: p.L }),\n    ret: returnPct(p.cycles, 100 + p.vol), day: perDay(p.vol, 7) }; })));\n")
     data = tmp_path / "plans.json"
     data.write_text(json.dumps(plans))
     out = json.loads(subprocess.run(["node", str(js), str(data)], capture_output=True, text=True, check=True).stdout)
@@ -130,3 +130,66 @@ def test_app_formulas_equal_the_server_formulas_on_random_plans(tmp_path):
         assert o["cap"] == pytest.approx(F.grid_capital(p["top"], p["step"], min(5, n), p["c"], p["L"]), rel=1e-9, abs=1e-9)
         assert o["ret"] == pytest.approx(F.return_pct(p["cycles"], 100 + p["vol"]), abs=0.0101)
         assert o["day"] == pytest.approx(F.per_day(p["vol"], 7))
+        want_loss, want_lots = F.paper_loss_at(p["top"], p["step"], n, p["bottom"] + (p["top"] - p["bottom"]) * 0.4, p["c"], p["L"])
+        assert o["cmp"]["loss"] == pytest.approx(want_loss, rel=1e-9, abs=1e-9) and o["cmp"]["lots"] == want_lots
+
+
+def naive_range(candles, top, bottom, step):
+    """Level by level: each level is either free or holding a lot; bought when the price falls to it, sold a step higher."""
+    n = F.level_count(top, bottom, step)
+    levels = [top - k * step for k in range(n)]
+    held = [False] * n
+    cycles, vol, peak, prev = 0, 0.0, 0, candles[0][1]
+    for _, o, h, l, c in candles:
+        for p in ([o, l, h, c] if c >= o else [o, h, l, c]):
+            for k, lv in enumerate(levels):
+                if not held[k] and p <= lv + 1e-9 < prev + 1e-9 and prev > lv + 1e-9:
+                    held[k] = True
+                elif held[k] and prev < lv + step - 1e-9 and p >= lv + step - 1e-9:
+                    held[k] = False; cycles += 1; vol += 2 * lv + step
+            peak = max(peak, sum(held))
+            prev = p
+    return {"cycles": cycles, "vol": vol, "peak": peak, "held": sum(held)}
+
+
+def test_range_cycles_by_hand():
+    # levels 10, 9, 8 (step 1). Price 10 -> 8 buys 9 and 8 (10 is not below the start), -> 10 sells both, -> 7 buys 10? no, 10 is above: buys 9 and 8 again
+    cs = [(0, 10, 10, 8, 8), (180, 8, 10, 8, 10)]
+    r = F.range_cycles(cs, 10, 8, 1)
+    assert r["cycles"] == 2 and r["max_lots"] == 2 and r["held_end"] == 0 and r["levels"] == 3
+    assert abs(r["cycle_vol"] - ((9 + 10) + (8 + 9))) < 1e-9
+    assert F.range_cycles([(0, 5, 5, 5, 5)], 10, 8, 1)["cycles"] == 0               # price below the range: nothing happens
+
+
+def test_range_cycles_match_a_level_by_level_count_on_random_paths():
+    rnd = random.Random(21)
+    for _ in range(300):
+        p, cs = rnd.uniform(8, 30), []
+        for i in range(rnd.randint(5, 50)):
+            o = p
+            vals = [o] + [max(0.5, o + rnd.uniform(-4, 4)) for _ in range(3)]
+            h, l = max(vals), min(vals)
+            c = rnd.choice(vals)
+            cs.append((i * 180, o, h, l, c)); p = c
+        step = round(rnd.uniform(0.3, 2.5), 2)
+        top = round(rnd.uniform(15, 35), 2)
+        bottom = round(rnd.uniform(3, top), 2)
+        got = F.range_cycles(cs, top, bottom, step)
+        want = naive_range(cs, top, bottom, step)
+        assert got["cycles"] == want["cycles"] and got["held_end"] == want["held"] and got["max_lots"] == want["peak"], (cs, top, bottom, step)
+        assert abs(got["cycle_vol"] - want["vol"]) < 1e-6
+
+
+def test_held_cost_of_the_replay():
+    sim = F.replay_plan([(0, 10, 10, 8, 8)], 1)                       # buys 9 and 8, holds both
+    assert sim["held_end"] == 2 and abs(sim["held_cost"] - 17) < 1e-9
+
+
+def test_paper_loss_at_today_s_price():
+    loss, lots = F.paper_loss_at(100, 1, 77, 35.527, 0.1)
+    assert lots == 65 and abs(loss - sum((100 - k - 35.527) * 0.1 for k in range(65))) < 1e-9 and abs(loss - 211.0745) < 1e-3
+    assert F.paper_loss_at(100, 1, 77, 120, 0.1) == (0.0, 0)
+    assert F.paper_loss_at(100, 1, 10, 30, 0.1)[1] == 10
+    # at the bottom it is the same as the paper loss at the bottom
+    n = F.level_count(100, 24, 1)
+    assert abs(F.paper_loss_at(100, 1, n, 24, 0.1)[0] - F.paper_loss(100, 24, 1, n, 0.1)) < 1e-9

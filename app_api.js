@@ -57,6 +57,8 @@ export const api = {
     call('GET', `/api/moves?symbol=${enc(symbol)}&size=${enc(size)}&days=${enc(days)}&candle=${enc(candle)}${bottom ? `&bottom=${enc(bottom)}` : ''}${levels ? `&levels=${enc(levels)}` : ''}`, undefined, 240000),
   plan: (name, symbol, isNew) =>
     call('GET', `/api/bots/${enc(name)}/plan${symbol ? `?symbol=${enc(symbol)}${isNew ? '&new=1' : ''}` : ''}`),
+  rangeCycles: (symbol, top, bottom, step, days) =>
+    call('GET', `/api/plan/range?symbol=${enc(symbol)}&top=${enc(top)}&bottom=${enc(bottom)}&step=${enc(step)}&days=${enc(days)}`, undefined, 240000),
   replay: (symbol, step, levels, bottom, days) =>
     call('GET', `/api/plan/replay?symbol=${enc(symbol)}&step=${enc(step)}&levels=${enc(levels)}&bottom=${enc(bottom)}&days=${enc(days)}`, undefined, 240000),
   cloneAccount: (from, label, symbol) => call('POST', '/api/accounts/clone', { from, label, symbol }),

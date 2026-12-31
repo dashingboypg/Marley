@@ -27,7 +27,7 @@ from typing import Callable, Dict, List, Optional
 from flask import Flask, jsonify, request, g
 from botstore import BotStore
 from candles import RES_SECONDS
-from formulas import (CANDLE_SIZES, DEFAULT_CANDLE, history_days, keep_at_least, replay_plan,
+from formulas import (CANDLE_SIZES, DEFAULT_CANDLE, history_days, keep_at_least, range_cycles, replay_plan,
                       simulate_grid)
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
@@ -476,7 +476,8 @@ def moves_report(candles, size: float, bottom: Optional[float] = None, max_level
     hi = max(c[2] for c in candles)
     lo = min(c[3] for c in candles)
     return {"moves": sim["moves"], "cycles": sim["cycles"], "max_lots": sim["max_lots"],
-            "held_end": sim["held_end"], "anchor": sim["anchor"], "cycle_vol": round(sim["cycle_vol"], 4), "high": hi, "low": lo,
+            "held_end": sim["held_end"], "anchor": sim["anchor"], "cycle_vol": round(sim["cycle_vol"], 4),
+            "held_cost": round(sim["held_cost"], 4), "high": hi, "low": lo,
             "range_pct": round(100 * (hi - lo) / lo, 2) if lo else None,
             "first": candles[0][1], "last": candles[-1][4],
             "buckets": []}                              # no chart any more; kept empty so older app builds still open
@@ -1266,6 +1267,33 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
         return jsonify({"symbol": sym, "days": days, "res": res, "cycles": sim["cycles"], "cycle_vol": round(sim["cycle_vol"], 4),
                         "max_lots": sim["max_lots"], "held_end": sim["held_end"], "first": cs[0][1], "anchor": sim["anchor"],
                         "history_days": round(history_days(cs, RES_SECONDS[res]), 2)})
+
+    @app.get("/api/plan/range")
+    @auth
+    def plan_range_cycles():
+        """How many cycles the plan's whole range (Top down to Bottom, fixed levels) completed on past prices."""
+        sym = request.args.get("symbol", "").upper()
+        if not SYM_RE.match(sym):
+            return err("bad symbol")
+        try:
+            top, bottom = float(request.args.get("top", "0")), float(request.args.get("bottom", "0"))
+            step, days = float(request.args.get("step", "0")), float(request.args.get("days", "365"))
+        except ValueError:
+            return err("top, bottom, step and days must be numbers")
+        if not (step > 0) or not (top > 0) or not (0 < bottom <= top) or not (0 < days <= 366):
+            return err("top, bottom and step must be above 0, bottom not above top, days up to 366")
+        if (top - bottom) / step > 20000:
+            return err("that is more than 20000 levels: use a bigger step")
+        try:
+            cs = get_candles(candle_fetcher, sym, DEFAULT_CANDLE, days)
+        except Exception as e:
+            return err(f"could not get candles: {type(e).__name__}", 502)
+        if not cs:
+            return err("no candles for that symbol", 404)
+        sim = range_cycles(cs, top, bottom, step)
+        return jsonify({"symbol": sym, "days": days, "res": DEFAULT_CANDLE, "cycles": sim["cycles"], "cycle_vol": round(sim["cycle_vol"], 4),
+                        "max_lots": sim["max_lots"], "held_end": sim["held_end"], "levels": sim["levels"],
+                        "history_days": round(history_days(cs, RES_SECONDS[DEFAULT_CANDLE]), 2)})
 
     # ---- a new bot on an account the user already has (same keys, another instrument)
     @app.post("/api/accounts/clone")

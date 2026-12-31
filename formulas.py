@@ -40,6 +40,15 @@ def paper_loss(top: float, bottom: float, step: float, levels: int, contract: fl
     return contract * lots_per_level * (levels * (top - bottom) - step * levels * (levels - 1) / 2)
 
 
+def paper_loss_at(top: float, step: float, levels: int, price: float, contract: float, lots_per_level: int = 1):
+    """Loss at today's price if the price had come down from Top: the lots at levels above the price are
+    held, each at a loss. Returns (loss, lots held)."""
+    if not (price > 0 and step > 0 and top > price and levels > 0):
+        return 0.0, 0
+    m = min(levels, int(math.ceil((top - price) / step - EPS)))
+    return contract * lots_per_level * (m * (top - price) - step * m * (m - 1) / 2), m * lots_per_level
+
+
 def keep_at_least(loss: float, value_at_bottom: float, leverage: float, cushion: float = CUSHION) -> float:
     """Money to keep so the account rides down to the bottom: the loss taken, plus the margin on the lots
     still held (valued at the bottom price), plus a cushion."""
@@ -126,8 +135,9 @@ def simulate_grid(candles, size: float, bucket: Optional[int] = None, anchor: Op
                     m = keep
     if bucket and cur is not None:
         out.append([cur, n])
+    held_cost = m * anchor - size * m * (m + 1) / 2        # buy prices of the lots still held (levels 1..m below the anchor)
     return {"buckets": out, "moves": moves, "cycles": cycles, "max_lots": peak, "held_end": m, "anchor": anchor,
-            "cycle_vol": vol}
+            "cycle_vol": vol, "held_cost": held_cost}
 
 
 def replay_plan(candles, step: float, max_levels: Optional[int] = None, bottom: Optional[float] = None) -> dict:
@@ -139,3 +149,41 @@ def replay_plan(candles, step: float, max_levels: Optional[int] = None, bottom: 
         down_to_bottom = max(0, int(math.floor((anchor - bottom) / step + EPS)))
         cap = down_to_bottom if cap is None else min(cap, down_to_bottom)
     return simulate_grid(candles, step, None, anchor=anchor, max_levels=cap)
+
+
+def range_cycles(candles, top: float, bottom: float, step: float) -> dict:
+    """Cycles a fixed grid completes inside a price range, wherever the price starts.
+
+    The levels are Top, Top-step, ... down to Bottom (level_count of them). A lot is bought at a level when
+    the price falls through it and sold one step higher when the price rises through that; the same level
+    can do this again and again. Nothing is held at the start: a level is only bought after the price has
+    been above it. Candles are walked along open-low-high-close paths like simulate_grid.
+    Returns cycles, cycle_vol (buy + sell prices added up, for the fees), the most lots held at once
+    and the lots still held at the end."""
+    n = level_count(top, bottom, step)
+    held = [False] * n
+    cycles, vol, now, peak = 0, 0.0, 0, 0
+    prev = candles[0][1]
+    for _, o, h, l, c in candles:
+        for p in ([o, l, h, c] if c >= o else [o, h, l, c]):
+            if p < prev:                                   # fell: buy every free level with p <= level < prev
+                k0 = max(0, int(math.floor((top - prev) / step + EPS)) + 1)
+                k1 = min(n - 1, int(math.floor((top - p) / step + EPS)))
+                for k in range(k0, k1 + 1):
+                    if not held[k]:
+                        held[k] = True
+                        now += 1
+                if now > peak:
+                    peak = now
+            elif p > prev:                                 # rose: sell every held lot with prev < level + step <= p
+                k0 = max(0, int(math.ceil((top - p + step) / step - EPS)))
+                k1 = min(n - 1, int(math.ceil((top - prev + step) / step - EPS)) - 1)
+                for k in range(k0, k1 + 1):
+                    if held[k]:
+                        held[k] = False
+                        now -= 1
+                        cycles += 1
+                        lvl = top - k * step
+                        vol += 2 * lvl + step
+            prev = p
+    return {"cycles": cycles, "cycle_vol": vol, "max_lots": peak, "held_end": now, "levels": n}

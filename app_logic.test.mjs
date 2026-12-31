@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { num, dayLabel, money, signed, px, cycleNet, freeLots, ladderTable, buyLevels, risk, gridCapital, calcCapital, planRange, moneyLeft, onePassNet, returnPct, perDay, periodName, daysAtPace, span, dueNow, ago, marginFor, sellOutTotal, cyclesNet, FEE_RATE } from './app_logic.js';
+import { num, dayLabel, money, signed, px, cycleNet, freeLots, ladderTable, buyLevels, risk, gridCapital, calcCapital, planRange, moneyLeft, paperLossAt, onePassNet, returnPct, perDay, periodName, daysAtPace, span, dueNow, ago, marginFor, sellOutTotal, cyclesNet, FEE_RATE } from './app_logic.js';
 
 assert.equal(num('1,234.5'), 1234.5); assert.equal(num('abc', 7), 7); assert.equal(num(null), null);
 assert.equal(money(-3.456), '-$3.46'); assert.equal(signed(2), '+$2.00'); assert.equal(signed(-0.1), '-$0.10');
@@ -90,6 +90,15 @@ assert.equal(moneyLeft({ balance: 500, reserve: 100, keep: 300 }), 100); assert.
   assert.equal(c.levels, 77); assert.equal(c.lots, 77);
   assert.ok(Math.abs(c.value - 477.4) < 1e-9 && Math.abs(c.paperLoss - 292.6) < 1e-9 && Math.abs(c.atBottom - 184.8) < 1e-9);
   assert.ok(Math.abs(c.keep - (292.6 + 184.8 / 4.5) * 1.1) < 1e-9);
+}
+// paper loss at today's price: SOXL 100 down to 24, step 1, price 35.527 -> 65 lots above it, loss 211.07
+{
+  const r = paperLossAt({ top: 100, step: 1, levels: 77, price: 35.527, contract: 0.1, lotsPerLevel: 1 });
+  assert.equal(r.levels, 65); assert.equal(r.lots, 65);
+  let want = 0; for (let k = 0; k < 65; k++) want += (100 - k - 35.527) * 0.1;
+  assert.ok(Math.abs(r.loss - want) < 1e-9 && Math.abs(r.loss - 211.0745) < 1e-3);
+  assert.equal(paperLossAt({ top: 100, step: 1, levels: 77, price: 120, contract: 0.1 }).loss, 0);          // price above Top: nothing held
+  assert.equal(paperLossAt({ top: 100, step: 1, levels: 10, price: 30, contract: 0.1 }).levels, 10);        // never more than the plan's levels
 }
 // return %, per day and the period names
 assert.equal(returnPct(66.06, 183), 36.1); assert.equal(returnPct(88.54, 246), 35.99); assert.equal(returnPct(10, 0), null);
