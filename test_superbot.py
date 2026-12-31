@@ -296,3 +296,23 @@ def test_clean_start_relays_the_grid_at_the_new_step_and_keeps_totals():
     assert new.anchor == 39.4 and new.L.anchor == 39.4
     new.tick(39.4)                                                  # and it runs
     assert all(o.price > 39.4 for o in new._mine().values() if o.side == "S")
+
+
+def test_repair_lays_the_orders_again_at_the_saved_prices():
+    """What `bot repair` relies on: orders cancelled on purpose, the record kept, no rebuild -> the same sell prices come back."""
+    cfg = InstrumentConfig(symbol="SNXXBUSD", tick=0.01, contract_size=1, rules=[SpacingRule(0, 1e9, 0.5, 0.5)],
+                           order_qty=1, start_lots=0, total_capital=1e12, max_deploy_frac=1.0, leverage=1, max_pending=50,
+                           max_inventory=10, sync_position=True, auto_split=True, live_buys=10**6, max_live_sells=10**6)
+    ex = SimExchange(14.6)
+    eng = Engine(cfg, ex, anchor=14.6)
+    eng.adopt_extra(2, 14.6, 14.0)
+    eng.tick(14.6)
+    before = sorted((o.price, o.side) for o in eng._mine().values() if o.side == "S")
+    assert len(before) == 2
+    for cid in list(eng._mine()):
+        ex.cancel(cid)                                           # the repair cancels the bot's own orders
+    assert not eng._mine()
+    again = Engine(cfg, ex, 14.6, Ledger.from_json(eng.L.to_json()))   # restart with the saved record, no rebuild
+    again.tick(14.6)
+    after = sorted((o.price, o.side) for o in again._mine().values() if o.side == "S")
+    assert after == before and again.anchor == eng.anchor

@@ -181,12 +181,16 @@ class Runner:
         if not meta:                                   # first run: ignore everything bought before now
             meta = {"since_us": int(time.time() * 1e6), "anchor": ic.get("anchor")}
         ledger = Ledger.from_json(open(lpath).read()) if os.path.exists(lpath) else None
+        keep_mark = os.path.join(self.dir, f"{sym}.keep_grid")      # written by repair_grid.py: orders were cancelled on purpose
+        keep_grid = os.path.exists(keep_mark) and ledger is not None
         eng = None
         if ledger or meta.get("anchor"):
             eng = Engine(cfg, mex, meta["anchor"], ledger)
             if ledger:
                 eng.catch_up()                         # settle fills that happened while we were down
-                if cfg.sync_position and not eng._mine():   # clean start (nothing live): lay the grid fresh
+                if keep_grid:
+                    log.info("%s: repair start, orders are laid again at the saved prices (no new grid)", sym)
+                elif cfg.sync_position and not eng._mine():   # clean start (nothing live): lay the grid fresh
                     pos = ex.position()                # from the real position and today's settings
                     if pos is not None:
                         px = ex.price()
@@ -219,6 +223,11 @@ class Runner:
                     n = eng.adopt_extra(pos[0], ex.price(), pos[1])
                     cfg.max_inventory = max(cfg.max_inventory, pos[0])
                     log.info("%s: took over %s lots held on Delta (average entry %s)", sym, n, pos[1])
+        if os.path.exists(keep_mark):                  # used once
+            try:
+                os.remove(keep_mark)
+            except OSError:
+                pass
         return {"cfg": cfg, "ex": ex, "mex": mex, "router": router, "eng": eng, "rein": None,
                 "meta": meta, "next_scan": 0, "ic": ic}
 

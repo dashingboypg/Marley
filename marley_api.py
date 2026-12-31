@@ -873,10 +873,10 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
     def bot_action(name, action):
         if not owned(name):
             return err("no such bot", 404)
-        if action not in ("start", "stop", "restart", "stop-keep-orders"):
+        if action not in ("start", "stop", "restart", "repair", "stop-keep-orders"):
             return err("unknown action", 404)
         b = request.get_json(silent=True) or {}
-        if action in ("start", "restart"):
+        if action in ("start", "restart", "repair"):
             miss = missing_setup(name)
             if miss:
                 return err("finish the setup first: " + ", ".join(miss))

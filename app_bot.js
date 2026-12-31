@@ -162,7 +162,11 @@ export default function Bot({ names, selected, setSelected, row, act, busy, refr
             ? h(Btn, { title: 'Stop', kind: 'ghost', onPress: () => act(name, 'stop').then(load), disabled: !!busy[name], style: { flex: 1 } })
             : h(Btn, { title: setupNeeded.length ? 'Finish setup first' : 'Start', kind: 'good', onPress: () => act(name, 'start').then(load), disabled: !!busy[name] || setupNeeded.length > 0, style: { flex: 1 } }),
           h(Gap, { n: 8 }),
-          h(Btn, { title: 'Restart', kind: 'ghost', onPress: () => act(name, 'restart').then(load), disabled: !!busy[name] || setupNeeded.length > 0, style: { flex: 1 } }))),
+          h(Btn, { title: 'Restart', kind: 'ghost', onPress: () => act(name, 'restart').then(load), disabled: !!busy[name] || setupNeeded.length > 0, style: { flex: 1 } })),
+        running || st ? h(View, null,
+          h(Gap, { n: 8 }),
+          h(Btn, { title: 'Repair grid (keeps the saved prices)', kind: 'ghost', onPress: () => act(name, 'repair').then(load), disabled: !!busy[name] || setupNeeded.length > 0 }),
+          h(T, { color: C.dim, size: 12, style: { marginTop: 6 } }, 'Restart lays a NEW grid at today\'s price. Repair only re-places the bot\'s own orders at the prices it already saved.')) : null),
 
       st && (nowTotal !== null || outTotal !== null) ? h(Card, null,
         h(Label, null, 'Where you stand'),

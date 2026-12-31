@@ -51,6 +51,7 @@ export const api = {
   bots: () => call('GET', '/api/bots'),
   info: (name) => call('GET', `/api/bots/${enc(name)}/info`),
   start: (name) => call('POST', `/api/bots/${enc(name)}/start`, {}),
+  repair: (name) => call('POST', `/api/bots/${enc(name)}/repair`, {}, 150000),
   restart: (name) => call('POST', `/api/bots/${enc(name)}/restart`, {}),
   stop: (name) => call('POST', `/api/bots/${enc(name)}/stop`, { confirm: name }),
   stopKeep: (name) => call('POST', `/api/bots/${enc(name)}/stop-keep-orders`, { confirm: name }),

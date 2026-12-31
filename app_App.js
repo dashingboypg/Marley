@@ -83,18 +83,19 @@ function Main({ session, setSession }) {
     const run = async () => {
       setBusy((b) => ({ ...b, [name]: true }));
       try {
-        const fn = { start: api.start, restart: api.restart, stop: api.stop, 'stop-keep-orders': api.stopKeep }[action];
+        const fn = { start: api.start, restart: api.restart, repair: api.repair, stop: api.stop, 'stop-keep-orders': api.stopKeep }[action];
         await fn(name);
-      } catch (e) { Alert.alert('Could not ' + action, e.message); }
+      } catch (e) { Alert.alert(action === 'repair' ? 'Grid not repaired' : 'Could not ' + action, e.message.replace(/^command failed: /, '')); }
       finally { setBusy((b) => ({ ...b, [name]: false })); await refresh(); resolve(); }
     };
     const ask = {
       stop: ['Stop ' + name + '?', 'The bot stops and cancels its open orders on Delta. Your lots stay held.'],
       restart: ['Restart ' + name + '?', 'This cancels its orders and lays the grid again from your position at the current price.'],
+      repair: ['Repair ' + name + '?', 'It cancels only this bot\'s own orders and lays them again at the SAME saved prices. If Delta and the bot disagree about your lots it changes nothing and tells you why. Your lots are never touched.'],
       'stop-keep-orders': ['Stop ' + name + ' and keep its orders?', 'Its orders stay on Delta with nobody watching them.'],
     }[action];
     if (!ask) { run(); return; }
-    Alert.alert(ask[0], ask[1], [{ text: 'Cancel', style: 'cancel', onPress: resolve }, { text: 'Yes', style: action === 'start' ? 'default' : 'destructive', onPress: run }]);
+    Alert.alert(ask[0], ask[1], [{ text: 'Cancel', style: 'cancel', onPress: resolve }, { text: 'Yes', style: action === 'start' || action === 'repair' ? 'default' : 'destructive', onPress: run }]);
   }), [refresh]);
 
   // phone's back button: any screen goes back to Home, Home closes the app as usual

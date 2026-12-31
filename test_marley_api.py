@@ -787,3 +787,12 @@ def test_update_command_is_fixed_and_runs_in_its_own_unit(monkeypatch, tmp_path)
     assert open(tmp_path / "update.log").read().endswith("update started\n")
     info = m.update_info()
     assert info["log"][-1].endswith("update started") and isinstance(info["version"], str)
+
+
+def test_repair_action_runs_the_repair_command_for_own_bots_only():
+    c, _, calls = setup()
+    _, h = login(c)
+    r = c.post("/api/bots/BhavuSox/repair", headers=h, json={})
+    assert r.status_code == 200 and calls[-1][:2] == ("repair", "BhavuSox")
+    assert c.post("/api/bots/SKSNXX/repair", headers=h, json={}).status_code == 404       # not his bot
+    assert c.post("/api/bots/BhavuSox/explode", headers=h, json={}).status_code == 404

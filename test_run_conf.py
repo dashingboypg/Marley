@@ -153,3 +153,24 @@ def test_grid_complete_arms_after_n_lots_then_stops_when_sold_out_at_the_top():
     e4.h = 1; r2._grid_complete("SYM", u4, 9); e4.h = 0
     r2._grid_complete("SYM", u4, 11); r2._grid_complete("SYM", u4, 11)
     assert u4["meta"]["idle"] and u4["meta"]["complete"]
+
+
+def test_repair_checks_lots_before_touching_anything():
+    from superbot_core import Engine, InstrumentConfig, SpacingRule
+    from test_superbot import SimExchange
+    from repair_grid import assess
+    cfg = InstrumentConfig(symbol="SNXXBUSD", tick=0.01, contract_size=1, rules=[SpacingRule(0, 1e9, 0.5, 0.5)],
+                           order_qty=1, start_lots=0, total_capital=1e12, max_deploy_frac=1.0, leverage=1, max_pending=50,
+                           max_inventory=10, sync_position=True, auto_split=True, live_buys=10**6, max_live_sells=10**6)
+    eng = Engine(cfg, SimExchange(14.6), anchor=14.6)
+    eng.adopt_extra(2, 14.6, 14.0)
+    mine = {"id": 1, "side": "sell", "client_order_id": "sb-SNXXBUSD-R1-p-S1-g-3"}
+    other = {"id": 2, "side": "sell", "client_order_id": "manual-1"}
+    other2 = {"id": 3, "side": "buy", "client_order_id": None}
+    ok = assess(eng.L, (2, 14.0), [mine, other, other2], "sb-SNXXBUSD-")
+    assert ok["ok"] and ok["mine"] == [mine] and ok["others"] == 2 and len(ok["sells"]) == 2
+    assert not assess(eng.L, (3, 14.0), [], "sb-SNXXBUSD-")["ok"]             # Delta has more lots than the record
+    assert not assess(eng.L, (1, 14.0), [], "sb-SNXXBUSD-")["ok"]             # fewer
+    assert "could not read" in assess(eng.L, None, [], "sb-SNXXBUSD-")["why"]
+    eng.L.obls.clear()
+    assert "no lots" in assess(eng.L, (0, 0.0), [], "sb-SNXXBUSD-")["why"]
