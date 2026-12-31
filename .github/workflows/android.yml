@@ -2,12 +2,16 @@ name: Build Android APK
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     paths:
       - 'app_*.js'
       - 'app.json'
       - 'app_icon.png'
       - 'app_adaptive-icon.png'
       - '.github/workflows/android.yml'
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -32,6 +36,8 @@ jobs:
           cp app_App.js build/App.js
           for f in theme ui api picker logic login daily home bot strategy analyze alerts account; do cp app_$f.js build/src/$f.js; done
           cp app.json build/app.json
+          # the app learns which build it is, so its Update button can tell if a newer one exists
+          sed -i "s/__BUILD__/${GITHUB_RUN_NUMBER}/" build/src/account.js
           cp app_icon.png build/assets/icon.png
           cp app_adaptive-icon.png build/assets/adaptive-icon.png
 
@@ -53,3 +59,12 @@ jobs:
         with:
           name: MarleyAndMe-apk
           path: build/android/app/build/outputs/apk/release/*.apk
+
+      # one stable place to download the newest APK (public, no login): the release called "latest"
+      - name: Publish the APK as the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp build/android/app/build/outputs/apk/release/*.apk Meryl.apk
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest Meryl.apk --title "Meryl latest" --target "$GITHUB_SHA" --notes "build=${GITHUB_RUN_NUMBER}"

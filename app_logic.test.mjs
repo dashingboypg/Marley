@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { num, dayLabel, money, signed, px, cycleNet, freeLots, ladderTable, buyLevels, risk, capitalOf, calcCapital, planRange, moneyLeft, paperLossAt, onePassNet, returnPct, perDay, periodName, daysAtPace, span, dueNow, ago, marginFor, sellOutTotal, cyclesNet, FEE_RATE } from './app_logic.js';
+import { num, dayLabel, money, signed, px, cycleNet, freeLots, ladderTable, buyLevels, risk, capitalOf, calcCapital, planRange, moneyLeft, paperLossAt, onePassNet, returnPct, perDay, periodName, daysAtPace, span, dueNow, ago, marginFor, sellOutTotal, cyclesNet, FEE_RATE, parseBuild, updateState } from './app_logic.js';
 
 assert.equal(num('1,234.5'), 1234.5); assert.equal(num('abc', 7), 7); assert.equal(num(null), null);
 assert.equal(money(-3.456), '-$3.46'); assert.equal(signed(2), '+$2.00'); assert.equal(signed(-0.1), '-$0.10');
@@ -121,3 +121,12 @@ assert.equal(ago(30), 'just now'); assert.equal(ago(600), '10 min'); assert.equa
   assert.ok(Math.abs(cyclesNet({ cycles: 3, vol: 591, lotsPerLevel: 1, step: 1, contract: 0.1 }) - (3 * 0.1 - 591 * 0.1 * FEE_RATE)) < 1e-9);
 }
 console.log('logic ok');
+
+assert.equal(parseBuild('build=42'), 42);
+assert.equal(parseBuild('x'), null);
+assert.equal(updateState('41', 'build=42'), 'new');
+assert.equal(updateState('42', 'build=42'), 'same');
+assert.equal(updateState('43', 'build=42'), 'same');
+assert.equal(updateState('__BUILD__', 'build=42'), 'unknown');
+assert.equal(updateState('41', 'nothing'), 'unknown');
+console.log('update ok');

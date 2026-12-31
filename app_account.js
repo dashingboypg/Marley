@@ -1,11 +1,81 @@
 import React, { useState } from 'react';
-import { View, ScrollView, Alert } from 'react-native';
+import { View, ScrollView, Alert, Linking } from 'react-native';
 import { C, PAD } from './theme';
 import { h, Card, Row, Label, T, Btn, Field, Msg, Gap, Dot } from './ui';
 import * as Clipboard from 'expo-clipboard';
 import { api } from './api';
+import { updateState } from './logic';
 
 const SERVER_IP = '13.201.138.94';
+const BUILD = '__BUILD__';                       // the build workflow writes this build's number here
+const RELEASE = 'https://api.github.com/repos/dashingboypg/Marley/releases/tags/latest';
+
+// Everyone: is there a newer app? One tap downloads it; Android then asks you to tap Install (it cannot install silently).
+function AppUpdate() {
+  const [st, setSt] = useState(null);             // { state, url } | { error }
+  const [busy, setBusy] = useState(false);
+  async function check() {
+    setBusy(true);
+    try {
+      const res = await fetch(RELEASE, { headers: { Accept: 'application/vnd.github+json' } });
+      if (!res.ok) throw new Error('no release');
+      const j = await res.json();
+      const a = (j.assets || []).find((x) => /\.apk$/i.test(x.name));
+      if (!a) throw new Error('no apk');
+      setSt({ state: updateState(BUILD, j.body), url: a.browser_download_url });
+    } catch (e) { setSt({ error: true }); } finally { setBusy(false); }
+  }
+  React.useEffect(() => { check(); }, []);
+  const known = /^\d+$/.test(BUILD);
+  return h(Card, null,
+    h(Label, null, 'App version'), h(Gap, { n: 6 }),
+    h(T, null, known ? 'This app is build ' + BUILD + '.' : 'This copy does not know its build number.'),
+    st && st.error ? h(T, { color: C.dim, size: 13, style: { marginTop: 6 } }, 'Could not check for a newer app just now.') : null,
+    st && st.state === 'same' ? h(T, { color: C.green, style: { marginTop: 6 } }, 'You have the newest app.') : null,
+    st && st.state === 'new' ? h(T, { color: C.sky, style: { marginTop: 6 } }, 'A newer app is ready.') : null,
+    st && st.state === 'unknown' ? h(T, { color: C.dim, size: 13, style: { marginTop: 6 } }, 'The newest app is ready to download if you want it.') : null,
+    h(Gap, { n: 8 }),
+    st && (st.state === 'new' || st.state === 'unknown') ? h(Btn, { title: 'Download the update', onPress: () => Linking.openURL(st.url) }) : null,
+    h(Btn, { title: busy ? 'Checking...' : 'Check again', kind: 'ghost', onPress: check, disabled: busy, style: { marginTop: 8 } }),
+    st && (st.state === 'new' || st.state === 'unknown') ? h(T, { color: C.dim, size: 12, style: { marginTop: 8 } }, 'Your phone downloads the file, then asks you to open it and tap Install. Your login and settings stay.') : null);
+}
+
+// Admin only: pull the newest code onto the server and restart the login server. Running bots are not touched.
+function ServerUpdate() {
+  const [info, setInfo] = useState(null);
+  const [busy, setBusy] = useState(false); const [msg, setMsg] = useState(null);
+  const started = React.useRef(0);
+  const load = async () => { try { setInfo(await api.updateStatus()); } catch (e) { setInfo((i) => i); } };
+  React.useEffect(() => { load(); }, []);
+  React.useEffect(() => {                         // while it runs, look again every few seconds (the server restarts once, so one look can fail)
+    if (!busy && !(info && info.running)) return undefined;
+    const t = setInterval(load, 4000);
+    return () => clearInterval(t);
+  }, [busy, info && info.running]);
+  // finished (or gave up: not running 8 seconds after the tap) -> the button comes back; the log shows what happened
+  React.useEffect(() => { if (busy && info && !info.running && Date.now() - started.current > 8000) setBusy(false); }, [info]);
+  function go() {
+    Alert.alert('Update the server?', 'It pulls the newest code and restarts the login server for a few seconds. Running bots keep running on their old code until you restart them.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Update', onPress: async () => {
+        setBusy(true); setMsg(null); started.current = Date.now();
+        try { await api.updateServer(); setTimeout(load, 3000); }
+        catch (e) { setBusy(false); setMsg({ kind: 'error', text: e.message }); }
+      } },
+    ]);
+  }
+  const running = busy || (info && info.running);
+  const done = info && info.log.some((x) => /UPDATE DONE/.test(x));
+  return h(Card, null,
+    h(Label, null, 'Server'), h(Gap, { n: 6 }),
+    info && info.version ? h(T, { size: 13 }, info.version) : null,
+    msg ? h(Msg, { kind: msg.kind }, msg.text) : null,
+    running ? h(T, { color: C.sky, style: { marginTop: 6 } }, 'Updating... this takes about a minute.') : null,
+    !running && done ? h(T, { color: C.green, style: { marginTop: 6 } }, 'The server is updated.') : null,
+    info && info.log.length ? h(T, { color: C.dim, size: 11, selectable: true, style: { marginTop: 6 } }, info.log.join('\n')) : null,
+    h(Gap, { n: 8 }),
+    h(Btn, { title: running ? 'Updating...' : 'Update the server', kind: 'ghost', onPress: go, disabled: !!running }));
+}
 
 function ChangePassword({ onToken }) {
   const [o, setO] = useState(''); const [n, setN] = useState(''); const [n2, setN2] = useState('');
@@ -137,5 +207,7 @@ export default function Account({ username, admin, bots, onToken, onLogout, onCh
         h(Btn, { title: 'Remove', kind: 'ghost', onPress: () => remove(b.name), style: { paddingVertical: 6 } })))),
     h(AddAccount, { onKeysAdded }),
     admin ? h(Invites) : null,
-    h(ChangePassword, { onToken }));
+    h(ChangePassword, { onToken }),
+    h(AppUpdate),
+    admin ? h(ServerUpdate) : null);
 }

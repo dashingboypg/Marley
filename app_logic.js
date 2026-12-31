@@ -212,3 +212,12 @@ export function sellOutTotal({ net, lots, contract }) {
 // profit of `cycles` finished cycles whose buy and sell prices added up to `vol` (fees paid at the prices actually traded)
 export const cyclesNet = ({ cycles, vol, lotsPerLevel, step, contract }) =>
   lotsPerLevel * (cycles * step * contract - vol * contract * FEE_RATE);
+
+// ---- app update: the newest build is a GitHub release called "latest" whose notes say "build=<number>"
+export const parseBuild = (text) => { const m = /build=(\d+)/.exec(String(text || '')); return m ? Number(m[1]) : null; };
+// 'new' = a newer build exists, 'same' = this is it, 'unknown' = this copy does not know its build (or the release has no number)
+export function updateState(current, notes) {
+  const cur = parseBuild('build=' + current), latest = parseBuild(notes);
+  if (cur === null || latest === null) return 'unknown';
+  return latest > cur ? 'new' : 'same';
+}

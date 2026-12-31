@@ -555,6 +555,49 @@ def projected_need(held: int, entry: float, price: float, step: float, max_posit
             "lots": held + len(levels), "lowest": round(low, 6)}
 
 
+# ------------------------------------------------------------------ server update (admin button)
+UPDATE_UNIT = "marley-update"
+
+
+def update_running() -> bool:
+    try:
+        return subprocess.run(["systemctl", "is-active", "--quiet", UPDATE_UNIT], timeout=10).returncode == 0
+    except Exception:
+        return False
+
+
+def update_info() -> dict:
+    """What the Update server card shows: the version line now on the server, whether an update is running, the end of its log."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:
+        version = open(os.path.join(here, "VERSION")).read().strip().splitlines()[0]
+    except Exception:
+        version = ""
+    try:
+        log = open(os.path.join(BASE, "update.log"), errors="replace").read().strip().splitlines()[-14:]
+    except Exception:
+        log = []
+    return {"running": update_running(), "version": version, "log": log}
+
+
+def start_update() -> None:
+    """Run the fixed update (git pull, then update.sh) in its own systemd unit, so it survives the API restart it causes.
+    Nothing from the phone goes into the command."""
+    import pwd
+    here = os.path.dirname(os.path.abspath(__file__))
+    log = os.path.join(BASE, "update.log")
+    os.makedirs(BASE, exist_ok=True)
+    with open(log, "w") as f:
+        f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + "update started\n")
+    me = pwd.getpwuid(os.getuid())
+    cmd = ["sudo", "-n", "systemd-run", "--unit", UPDATE_UNIT, "--collect", "--uid", me.pw_name, "--working-directory", here,
+           "--setenv", "HOME=" + me.pw_dir, "--property", "StandardOutput=append:" + log, "--property", "StandardError=append:" + log,
+           "bash", "-c", "git pull --ff-only && bash update.sh && echo UPDATE DONE"]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout or "could not start the update").strip()[-300:])
+
+
 # ------------------------------------------------------------------ the app
 def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Callable = service_active,
                price: Callable = public_price, candle_fetcher: Optional[Callable] = None,
@@ -562,7 +605,8 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
                symbol_ok: Callable = product_exists, contract: Callable = public_contract,
                instruments: Callable = public_instruments, restarting: Callable = service_restarting,
                delta_view: Callable = real_delta_view, account_view: Callable = real_account_view,
-               fills_view: Callable = real_fills) -> Flask:
+               fills_view: Callable = real_fills,
+               updater: Callable = start_update, update_state: Callable = update_info) -> Flask:
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 32 * 1024
     if candle_fetcher is None:
@@ -729,6 +773,29 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
                  "state": "used" if r.get("used_by") else ("expired" if r["expires"] < now else "open")}
                 for h, r in load_invites().items()]
         return jsonify({"invites": sorted(rows, key=lambda r: -r["created"])[:30]})
+
+    # ---- server update (admin only; the command is fixed, nothing from the phone is run)
+    @app.get("/api/admin/update")
+    @auth
+    def update_status():
+        if not is_admin():
+            return err("only the admin can update the server", 403)
+        return jsonify(update_state())
+
+    @app.post("/api/admin/update")
+    @auth
+    def update_server():
+        if not is_admin():
+            return err("only the admin can update the server", 403)
+        if update_state().get("running"):
+            return err("an update is already running", 409)
+        try:
+            updater()
+        except Exception as e:
+            log.warning("update could not start: %s", e)
+            return err("could not start the update: " + str(e)[:200], 500)
+        log.warning("server update started by %s", g.name)
+        return jsonify({"started": True}), 202
 
     @app.get("/api/health")
     def health():

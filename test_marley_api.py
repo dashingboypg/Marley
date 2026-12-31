@@ -739,3 +739,51 @@ def test_range_endpoint_counts_cycles_of_the_whole_range():
     assert c.get("/api/plan/range?symbol=ETHUSD&top=8&bottom=10&step=1", headers=h).status_code == 400
     assert c.get("/api/plan/range?symbol=ETHUSD&top=10&bottom=8&step=0", headers=h).status_code == 400
     assert c.get("/api/moves?symbol=ETHUSD&size=1&days=7", headers=h).get_json()["held_cost"] >= 0
+
+
+# ------------------------------------------------------------------ the Update server button
+def _app_with_updater(updater, state):
+    m.save_users({"bhavu": {"pw": m.hash_pw("correct horse battery"), "bots": [], "tv": 0},
+                  "rossie": {"pw": m.hash_pw("another long password"), "bots": [], "tv": 0, "admin": True}})
+    return m.create_app(secrets_client=FakeSecrets(), sign_key="test-key", updater=updater, update_state=state).test_client()
+
+
+def test_only_the_admin_can_update_the_server():
+    calls = []
+    c = _app_with_updater(lambda: calls.append(1), lambda: {"running": False, "version": "v1", "log": []})
+    _, h = login(c)
+    assert c.get("/api/admin/update", headers=h).status_code == 403
+    assert c.post("/api/admin/update", headers=h, json={"cmd": "rm -rf /"}).status_code == 403
+    assert c.post("/api/admin/update").status_code == 401
+    assert calls == []
+    _, h = login(c, "rossie", "another long password")
+    assert c.get("/api/admin/update", headers=h).get_json()["version"] == "v1"
+    r = c.post("/api/admin/update", headers=h, json={"cmd": "rm -rf /"})       # anything sent is ignored: the command is fixed
+    assert r.status_code == 202 and calls == [1]
+
+
+def test_update_refuses_while_running_and_reports_a_failed_start():
+    calls = []
+    c = _app_with_updater(lambda: calls.append(1), lambda: {"running": True, "version": "v1", "log": []})
+    _, h = login(c, "rossie", "another long password")
+    assert c.post("/api/admin/update", headers=h).status_code == 409 and calls == []
+
+    def boom():
+        raise RuntimeError("sudo: a password is required")
+    c = _app_with_updater(boom, lambda: {"running": False, "version": "v1", "log": []})
+    _, h = login(c, "rossie", "another long password")
+    r = c.post("/api/admin/update", headers=h)
+    assert r.status_code == 500 and "password is required" in r.get_json()["error"]
+
+
+def test_update_command_is_fixed_and_runs_in_its_own_unit(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(m, "BASE", str(tmp_path))
+    monkeypatch.setattr(m.subprocess, "run", lambda cmd, **kw: (seen.append(cmd) or type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()))
+    m.start_update()
+    cmd = seen[0]
+    assert cmd[:3] == ["sudo", "-n", "systemd-run"] and "--collect" in cmd
+    assert cmd[-3:] == ["bash", "-c", "git pull --ff-only && bash update.sh && echo UPDATE DONE"]
+    assert open(tmp_path / "update.log").read().endswith("update started\n")
+    info = m.update_info()
+    assert info["log"][-1].endswith("update started") and isinstance(info["version"], str)
