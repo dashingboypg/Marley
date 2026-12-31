@@ -20,6 +20,7 @@ export default function Analyze({ symbols, names }) {
   const [lotSize, setLotSize] = useState('');
   const [orderSize, setOrderSize] = useState('1');
   const [rep, setRep] = useState(null);
+  const [cmp, setCmp] = useState(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
 
@@ -42,8 +43,28 @@ export default function Analyze({ symbols, names }) {
     const sym = symbol.trim().toUpperCase();
     const sz = num(size);
     if (!sym || !(sz > 0)) { setErr('Give a symbol and a move size above 0.'); return; }
-    setBusy(true); setErr(''); setRep(null);
+    setBusy(true); setErr(''); setRep(null); setCmp(null);
     try { setRep(await api.moves(sym, sz, days, candle, num(bottom) > 0 ? num(bottom) : '', num(mostLots) > 0 ? Math.round(num(mostLots) / lots) || 1 : '')); } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  }
+
+  // the same days and candles tried with a few other steps, so you can see which step returns most
+  async function compare() {
+    const sym2 = symbol.trim().toUpperCase();
+    const base = num(size);
+    if (!sym2 || !(base > 0)) { setErr('Give a symbol and a move size above 0.'); return; }
+    if (!contract) { setErr('Fill in the lot size first.'); return; }
+    setBusy(true); setErr(''); setCmp([]);
+    try {
+      const steps = [0.5, 0.75, 1, 1.5, 2].map((m) => Math.round(base * m * 1e6) / 1e6).filter((v, i, a2) => v > 0 && a2.indexOf(v) === i);
+      const rows = [];
+      for (const st of steps) {
+        const r = await api.moves(sym2, st, days, candle, num(bottom) > 0 ? num(bottom) : '', num(mostLots) > 0 ? Math.round(num(mostLots) / lots) || 1 : '');
+        const p = cyclesNet({ cycles: r.cycles, vol: r.cycle_vol, lotsPerLevel: lots, step: st, contract });
+        const cap = gridCapital({ anchor: r.anchor, step: st, lots: r.max_lots, contract, lotsPerLevel: lots });
+        rows.push({ step: st, cycles: r.cycles, profit: p, cap, ret: returnPct(p, cap) });
+        setCmp([...rows]);
+      }
+    } catch (e2) { setErr(e2.message); } finally { setBusy(false); }
   }
 
   const sym = symbol.trim().toUpperCase();
@@ -72,8 +93,23 @@ export default function Analyze({ symbols, names }) {
         h(View, { style: { flex: 1, marginRight: 8 } }, h(Field, { label: 'Bottom price (optional)', value: bottom, onChangeText: setBottom, keyboard: 'decimal-pad' })),
         h(View, { style: { flex: 1 } }, h(Field, { label: 'Most lots (optional)', value: mostLots, onChangeText: setMostLots, keyboard: 'numeric' }))),
       known ? null : h(Field, { label: 'One lot = how much of the underlying? (SOXLBUSD: 0.1)', value: lotSize, onChangeText: setLotSize, keyboard: 'decimal-pad' }),
-      h(Btn, { title: busy ? 'Counting...' : 'Count the moves', onPress: run, disabled: busy })),
+      h(Btn, { title: busy ? 'Counting...' : 'Count the moves', onPress: run, disabled: busy }),
+      h(Gap, { n: 8 }),
+      h(Btn, { title: 'Compare steps', kind: 'ghost', onPress: compare, disabled: busy })),
     h(Msg, { kind: 'error' }, err),
+    cmp && cmp.length ? h(Card, null,
+      h(Label, null, `Return by step, ${periodName(days)}`),
+      h(Gap, { n: 6 }),
+      h(Row, null, ['Step', 'Cycles', 'Profit', 'Return'].map((t) => h(View, { key: t, style: { flex: 1 } }, h(Label, null, t)))),
+      cmp.map((r) => {
+        const best = cmp.length > 1 && r.ret !== null && r.ret === Math.max(...cmp.map((x) => (x.ret === null ? -Infinity : x.ret)));
+        return h(Row, { key: String(r.step), style: { marginTop: 6 } },
+          h(View, { style: { flex: 1 } }, h(T, { bold: true }, String(r.step))),
+          h(View, { style: { flex: 1 } }, h(T, null, String(r.cycles))),
+          h(View, { style: { flex: 1 } }, h(T, { color: C.green }, money(r.profit, 2))),
+          h(View, { style: { flex: 1 } }, h(T, { bold: true, color: best ? C.sky : undefined }, r.ret === null ? '-' : r.ret + '%')));
+      }),
+      h(T, { color: C.dim, size: 12, style: { marginTop: 8 } }, 'Same days, candles and limits for each step. The highest return is in blue. Past prices are a guide, not a promise.')) : null,
     busy ? h(Spin) : null,
     rep ? h(View, null,
       h(Card, null,

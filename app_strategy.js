@@ -4,7 +4,7 @@ import { C, PAD } from './theme';
 import { h, Card, Row, Label, Big, T, Btn, Chip, Field, Msg, Gap, Spin } from './ui';
 import { api, memo } from './api';
 import InstrumentPicker from './picker';
-import { num, money, px, planRange, moneyLeft, onePassNet, cyclesNet, perDay, span } from './logic';
+import { num, money, px, planRange, moneyLeft, onePassNet, cyclesNet, gridCapital, returnPct, periodName, perDay, span } from './logic';
 
 const NEW = '__new__';
 const fix = (x) => String(Math.round(x * 1e8) / 1e8);
@@ -135,10 +135,12 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
     if (!r || !plan) return null;
     const p = cyclesNet({ cycles: r.cycles, vol: r.cycle_vol, lotsPerLevel: lotsPer, step, contract });
     const real = Math.min(days, r.history_days || days);                    // days of history really there
-    return { cycles: r.cycles, profit: p, perDay: perDay(p, real), lots: r.max_lots * lotsPer, short: real < days - 1 ? Math.max(1, Math.round(real)) : 0 };
+    const cap = gridCapital({ anchor: r.anchor, step, lots: r.max_lots, contract, lotsPerLevel: lotsPer });
+    return { cycles: r.cycles, profit: p, perDay: perDay(p, real), ret: returnPct(p, cap), days, lots: r.max_lots * lotsPer, short: real < days - 1 ? Math.max(1, Math.round(real)) : 0 };
   };
   const e30 = est(r30, 30), e365 = est(r365, 365);
   const pass = plan && plan.fits && contract ? onePassNet({ top, step, levels: plan.levels, contract, lotsPerLevel: lotsPer }) : 0;
+  const retLine = (e) => (e.ret === null || e.ret === undefined ? null : h(T, { color: C.sky, size: 13 }, `Estimated return ${e.ret}% on max capital, ${periodName(e.days)}`));
   const since = (e, name) => (e.short ? `${name} (only ${e.short} day${e.short === 1 ? '' : 's'} of history)` : name);
 
   return h(View, { style: { flex: 1 } }, h(ScrollView, { style: { flex: 1 }, contentContainerStyle: { padding: PAD }, keyboardShouldPersistTaps: 'handled' },
@@ -220,8 +222,10 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
         rep.err ? h(T, { color: C.red, size: 13 }, rep.err) : null,
         !r30 && !rep.err ? h(T, { color: C.dim, size: 13 }, 'Counting from past candles...') : null,
         e30 ? h(T, { style: { marginTop: 4 } }, `${since(e30, 'Last 30 days')}: ${e30.cycles} cycles, ${money(e30.profit, 2)} (about ${money(e30.perDay, 2)} a day), up to ${e30.lots} lots held.`) : null,
+        e30 ? retLine(e30) : null,
         r30 && !r365 && !rep.err ? h(T, { color: C.dim, size: 13 }, 'Checking the last 12 months...') : null,
         e365 ? h(T, { style: { marginTop: 4 } }, `${since(e365, 'Last 12 months')}: ${e365.cycles} cycles, ${money(e365.profit, 2)} (about ${money(e365.perDay, 2)} a day), up to ${e365.lots} lots held.`) : null,
+        e365 ? retLine(e365) : null,
         e365 && e365.perDay > 0 ? h(T, { color: C.sky, style: { marginTop: 6 } }, `A full pass of ${money(pass, 0)} at that pace takes ${span(Math.ceil(pass / e365.perDay))}.`) : null,
         h(T, { color: C.dim, size: 12, style: { marginTop: 8 } }, 'The replay uses your exact step on the real prices (3 minute candles). It starts at the first price of each period, buys no lower than the floor and holds at most Max position. It is a guide from history, not a promise.')) : null,
 
