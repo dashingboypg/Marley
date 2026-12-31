@@ -113,11 +113,8 @@ export function risk({ held, avgCost, price, anchor, contract, leverage, maxPosi
   };
 }
 
-// money tied up when `lots` levels below `anchor` are held, one buy per level, each at its own price
-export function gridCapital({ anchor, step, lots, contract, lotsPerLevel = 1 }) {
-  if (!(step > 0) || !(lots > 0)) return 0;
-  return contract * lotsPerLevel * (lots * anchor - step * lots * (lots + 1) / 2);
-}
+// cost of the lots held at the moment they cost most (peakCost = their level prices added up, per lot of size 1)
+export const capitalOf = ({ peakCost, contract, lotsPerLevel = 1 }) => peakCost * contract * lotsPerLevel;
 
 // capital calculator (the money to keep: loss at the bottom + margin on the lots at their bottom value, plus a cushion): buy one lot at the top price and at every step down to the bottom price
 export function calcCapital({ top, bottom, step, lotsPerLevel, contract, leverage, cushion = 0.1 }) {

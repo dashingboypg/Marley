@@ -4,7 +4,7 @@ import { C, PAD } from './theme';
 import { h, Card, Row, Label, Big, T, Btn, Chip, Field, Msg, Gap, Spin } from './ui';
 import { api, memo } from './api';
 import InstrumentPicker, { loadInstruments } from './picker';
-import { num, money, px, cyclesNet, gridCapital, returnPct, periodName } from './logic';
+import { num, money, px, cyclesNet, capitalOf, returnPct, periodName } from './logic';
 
 const DAYS = [['1', '1'], ['7', '7'], ['14', '14'], ['30', '30'], ['90', '3 months'], ['180', '6 months'], ['365', '12 months']];
 const OLD_SERVER = 'The server is out of date: update it, then count again.';
@@ -65,11 +65,11 @@ export default function Analyze({ symbols, names }) {
       const steps = [0.5, 0.75, 1, 1.5, 2].map((m) => Math.round(base * m * 1e6) / 1e6).filter((v, i, a2) => v > 0 && a2.indexOf(v) === i);
       const rows = [];
       for (const st of steps) {
-        const same = rep && !stale && st === num(size) && rep.cycle_vol !== undefined;          // the step already counted above: use that very run
+        const same = rep && !stale && st === num(size) && rep.peak_cost !== undefined;          // the step already counted above: use that very run
         const r = same ? rep : await api.moves(sym2, st, days, candle, num(bottom) > 0 ? num(bottom) : '', num(mostLots) > 0 ? Math.round(num(mostLots) / lots) || 1 : '');
-        if (r.cycle_vol === undefined) throw new Error(OLD_SERVER);
+        if (r.peak_cost === undefined) throw new Error(OLD_SERVER);
         const p = cyclesNet({ cycles: r.cycles, vol: r.cycle_vol, lotsPerLevel: lots, step: st, contract });
-        const cap = gridCapital({ anchor: r.anchor, step: st, lots: r.max_lots, contract, lotsPerLevel: lots });
+        const cap = capitalOf({ peakCost: r.peak_cost, contract, lotsPerLevel: lots });
         rows.push({ step: st, cycles: r.cycles, profit: p, cap, ret: returnPct(p, cap) });
         setCmp({ p: p0, rows: [...rows] });
       }
@@ -83,11 +83,11 @@ export default function Analyze({ symbols, names }) {
   const cur = stamp();
   const stale = !!(rep && rep._p && JSON.stringify(rep._p) !== JSON.stringify(cur));       // settings changed after counting
   const P = rep && rep._p ? rep._p : cur;                                                   // always show a result with the settings it was counted with
-  const oldServer = !!(rep && rep.cycle_vol === undefined);
+  const oldServer = !!(rep && rep.peak_cost === undefined);
   const e = rep && contract && !oldServer ? { cycles: rep.cycles } : null;
   const net = e ? cyclesNet({ cycles: e.cycles, vol: rep.cycle_vol, lotsPerLevel: P.lots, step: P.size, contract }) : null;
   const maxLots = rep ? rep.max_lots * P.lots : 0;
-  const maxCap = rep && contract ? gridCapital({ anchor: rep.anchor, step: P.size, lots: rep.max_lots, contract, lotsPerLevel: P.lots }) : 0;
+  const maxCap = rep && contract && !oldServer ? capitalOf({ peakCost: rep.peak_cost, contract, lotsPerLevel: P.lots }) : 0;
   const ret = e ? returnPct(net, maxCap) : null;
   const shortHist = rep && rep.history_days && rep.history_days < num(P.days) - 1 ? Math.max(1, Math.round(rep.history_days)) : 0;
   const heldLoss = e && rep.held_cost !== undefined ? (rep.held_cost - rep.held_end * rep.last) * contract * P.lots : null;
@@ -137,7 +137,8 @@ export default function Analyze({ symbols, names }) {
         h(Row, null,
           h(View, { style: { flex: 1 } }, h(Label, null, 'Highest'), h(T, { bold: true, color: C.green }, px(rep.high))),
           h(View, { style: { flex: 1 } }, h(Label, null, 'Lowest'), h(T, { bold: true, color: C.red }, px(rep.low))),
-          h(View, { style: { flex: 1 } }, h(Label, null, 'Start to end'), h(T, { bold: true }, `${px(rep.first)} to ${px(rep.last)}`)))),
+          h(View, { style: { flex: 1 } }, h(Label, null, 'Start to end'), h(T, { bold: true }, `${px(rep.first)} to ${px(rep.last)}`))),
+        rep.levels ? h(T, { color: C.dim, size: 13, style: { marginTop: 8 } }, `Counted on ${rep.levels} fixed levels, ${px(rep.top)} down to ${px(rep.bottom)}, every ${px(P.size)}.`) : null),
       e ? h(Card, null,
         h(Row, null,
           h(View, { style: { flex: 1 } }, h(Label, null, 'Cycles'), h(Big, { style: { fontSize: 24 } }, String(e.cycles))),

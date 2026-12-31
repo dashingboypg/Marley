@@ -61,9 +61,9 @@ export default function Bot({ names, selected, setSelected, row, act, busy, refr
     let live = true;
     (async () => {
       try {
-        const a = await api.moves(info.symbol, num(info.settings.Step), 30, 'day');
+        const a = await api.moves(info.symbol, num(info.settings.Step), 30, '3m');
         if (live) setPace({ d30: a.cycles / 30 });
-        const y = await api.moves(info.symbol, num(info.settings.Step), 365, 'day');
+        const y = await api.moves(info.symbol, num(info.settings.Step), 365, '3m');
         if (live) setPace({ d30: a.cycles / 30, d365: y.cycles / 365 });
       } catch (e) {}
     })();

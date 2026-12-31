@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { num, dayLabel, money, signed, px, cycleNet, freeLots, ladderTable, buyLevels, risk, gridCapital, calcCapital, planRange, moneyLeft, paperLossAt, onePassNet, returnPct, perDay, periodName, daysAtPace, span, dueNow, ago, marginFor, sellOutTotal, cyclesNet, FEE_RATE } from './app_logic.js';
+import { num, dayLabel, money, signed, px, cycleNet, freeLots, ladderTable, buyLevels, risk, capitalOf, calcCapital, planRange, moneyLeft, paperLossAt, onePassNet, returnPct, perDay, periodName, daysAtPace, span, dueNow, ago, marginFor, sellOutTotal, cyclesNet, FEE_RATE } from './app_logic.js';
 
 assert.equal(num('1,234.5'), 1234.5); assert.equal(num('abc', 7), 7); assert.equal(num(null), null);
 assert.equal(money(-3.456), '-$3.46'); assert.equal(signed(2), '+$2.00'); assert.equal(signed(-0.1), '-$0.10');
@@ -48,8 +48,8 @@ assert.equal(risk({ held: 0, price: 36, contract: 0.1, leverage: 2, maxPosition:
 assert.equal(risk({ held: 5, avgCost: null, price: 36, contract: 0.1, leverage: 2, maxPosition: 5, step: 1 }).avgCost, null);
 
 // capital held when 8 levels below 20 are bought (19..12), 0.1 per lot, 2 lots per level
-assert.ok(Math.abs(gridCapital({ anchor: 20, step: 1, lots: 8, contract: 0.1, lotsPerLevel: 2 }) - (19 + 18 + 17 + 16 + 15 + 14 + 13 + 12) * 0.1 * 2) < 1e-9);
-assert.equal(gridCapital({ anchor: 20, step: 1, lots: 0, contract: 0.1 }), 0);
+assert.ok(Math.abs(capitalOf({ peakCost: 19 + 18 + 17 + 16 + 15 + 14 + 13 + 12, contract: 0.1, lotsPerLevel: 2 }) - (19 + 18 + 17 + 16 + 15 + 14 + 13 + 12) * 0.1 * 2) < 1e-9);
+assert.equal(capitalOf({ peakCost: 0, contract: 0.1 }), 0);
 
 // calculator: SOXLBUSD 100 down to 28.5 by 0.5, 1 lot, 0.1 contract, 4.5x -> 144 levels
 const cc = calcCapital({ top: 100, bottom: 28.5, step: 0.5, lotsPerLevel: 1, contract: 0.1, leverage: 4.5 });

@@ -62,3 +62,5 @@ Any other row is ignored, and the bot lists what it ignored in the log.
 ## Formulas and candles
 Every money formula lives in `formulas.py` (server) and `app_logic.js` (app) and is checked against each other by `test_formulas.py`. Candle sizes are 3 min, 5 min, 15 min, 1 hour, 1 day; 1 minute candles are gone and their saved files are deleted on start. One fee rate everywhere: 0.02% maker plus 18% GST per side.
 `/api/plan/range` counts the cycles of the plan's whole range (fixed levels Top to Bottom) on 12 months of 3 minute candles: a lot is bought when the price falls through a level and sold one step higher, and a level can repeat. `range_cycles` in `formulas.py` is checked against a level-by-level count in `test_formulas.py`.
+
+The start-price replay is gone. Analyze (`/api/moves`) walks fixed levels from the period's highest to its lowest price (or your Bottom / Most lots limits) and Strategy (`/api/plan/range`) walks your own Top to Bottom; both use `range_cycles` in `formulas.py`, so the same Top, Bottom, step and candles always give the same numbers.

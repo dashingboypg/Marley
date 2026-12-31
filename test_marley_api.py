@@ -1,3 +1,4 @@
+import pytest
 import json, os, sys, tempfile, time
 _tmp = tempfile.mkdtemp()
 os.environ["MARLEY_API_DIR"] = os.path.join(_tmp, "state-api")
@@ -157,34 +158,12 @@ def test_bot_status_from_ledger(monkeypatch=None):
         os.remove(p); os.rmdir(d)
 
 
-def test_grid_simulation_only_trades_below_the_start_price():
-    # climbs above the start (10) earn nothing: 10 -> 14 -> 10 is no trade at all
-    up = [(0, 10, 14, 10, 10)]
-    r = m.simulate_grid(up, 1, 86400)
-    assert r["cycles"] == 0 and r["max_lots"] == 0 and r["buckets"] == [[0, 0]]
-    # 10 -> 7.5 (buys at 9, 8) -> 9.5 (lot bought at 9 sells at 10? no: price only reaches 9.5, nothing sells)
-    r = m.simulate_grid([(0, 10, 10, 7.5, 7.5), (60, 7.5, 9.5, 7.5, 9.5)], 1, 86400)
-    assert r["max_lots"] == 2 and r["cycles"] == 1 and r["held_end"] == 1     # lot at 8 sold at 9; lot at 9 waits for 10
-    # on to 10.5: the lot bought at 9 sells at 10; then 12 above the start adds nothing
-    r = m.simulate_grid([(0, 10, 10, 7.5, 7.5), (60, 7.5, 12, 7.5, 12)], 1, 86400)
-    assert r["cycles"] == 2 and r["held_end"] == 0 and r["max_lots"] == 2
-    # a deeper second dip re-buys the same levels: 10 -> 8 -> 10 -> 8 -> 10 is 2 lots x 2 round trips
-    cs = [(0, 10, 10, 8, 8), (60, 8, 10, 8, 10), (120, 10, 10, 8, 8), (180, 8, 10, 8, 10)]
-    r = m.simulate_grid(cs, 1, 86400)
-    assert r["cycles"] == 4 and r["max_lots"] == 2
-    # a gap down through several levels buys them all, one lot per level
-    r = m.simulate_grid([(0, 10, 10, 10, 10), (60, 5, 5, 5, 5)], 1, 86400)
-    assert r["max_lots"] == 5 and r["buckets"] == [[0, 5]]
-    # buckets: buys and sells counted in the hour they happen
-    cs = [(0, 10, 10, 8, 8), (3600, 8, 10, 8, 10)]
-    assert m.simulate_grid(cs, 1, 3600)["buckets"] == [[0, 2], [3600, 2]]
-
-
 def test_move_endpoint_candle_sizes():
     cs = [(0, 10, 10, 8, 8), (3600, 8, 10, 8, 10)]
     rep = m.moves_report(cs, 1)
     assert rep["moves"] == 4 and rep["cycles"] == 2 and rep["max_lots"] == 2 and rep["held_end"] == 0
-    assert rep["high"] == 10 and rep["low"] == 8 and rep["anchor"] == 10 and rep["buckets"] == []
+    assert rep["high"] == 10 and rep["low"] == 8 and rep["top"] == 10 and rep["bottom"] == 8 and rep["levels"] == 3
+    assert rep["peak_cost"] == 17 and rep["held_cost"] == 0                      # lots at 9 and 8 at the same time
     seen = []
     def fetcher(sym, res, a, b):
         seen.append(res)
@@ -202,8 +181,8 @@ def test_move_endpoint_candle_sizes():
     assert c.get("/api/moves?symbol=SOXLBUSD&size=0", headers=h).status_code == 400
     assert c.get("/api/moves?symbol=SOXLBUSD&days=999", headers=h).status_code == 400
     assert c.get("/api/moves?symbol=SOXLBUSD", headers=h).status_code == 200
-    # the plan's limits apply: a floor of 9 or at most 1 level means one lot only
-    for extra in ("&bottom=9", "&levels=1"):
+    # the limits apply: a Bottom of 9 or at most 2 levels (10 and 9) means one lot only; the Top level itself needs a climb above it first
+    for extra in ("&bottom=9", "&levels=2"):
         j = c.get("/api/moves?symbol=SOXLBUSD&size=1&days=1" + extra, headers=h).get_json()
         assert j["max_lots"] == 1 and j["cycles"] == 1
     assert c.get("/api/moves?symbol=SOXLBUSD&size=1&bottom=0", headers=h).status_code == 400
@@ -594,39 +573,6 @@ def test_projected_need_matches_a_hand_calculation():
     assert m.projected_need(0, 0, 2.5, 1, 100, 0, 1, 1)["lots"] == 2
 
 
-def test_replay_starts_one_step_below_the_start_price_and_obeys_the_plan_limits():
-    # starts 10, step 1: first buy at 9 (one step below, as the bot does); falls to 8 = lots at 9 and 8; back to 11: both sold
-    cs = [(0, 10, 10, 8, 8), (60, 8, 11, 8, 11)]
-    r = m.replay_plan(cs, 1)
-    assert r["max_lots"] == 2 and r["cycles"] == 2 and r["held_end"] == 0 and r["moves"] == 4
-    assert abs(r["cycle_vol"] - 36) < 1e-9                                     # (9 + 10) + (8 + 9)
-    assert m.replay_plan(cs, 1, max_levels=1)["max_lots"] == 1                 # Max position of one level
-    assert m.replay_plan(cs, 1, bottom=9)["max_lots"] == 1                     # nothing is bought below the floor
-    assert m.replay_plan(cs, 1, bottom=10)["max_lots"] == 0                    # a floor at the start price: no lot at all
-    assert m.replay_plan(cs, 1, max_levels=5, bottom=7)["max_lots"] == 2
-
-
-def test_plan_replay_endpoint_uses_the_exact_step_and_three_minute_candles():
-    seen = []
-    def fetcher(sym, res, a, b):
-        seen.append(res)
-        return [(0, 100, 100, 90, 90), (60, 90, 110, 90, 110)]
-    app = m.create_app(secrets_client=FakeSecrets(), candle_fetcher=fetcher, sign_key="test-key")
-    c = app.test_client(); _, h = login(c)
-    j = c.get("/api/plan/replay?symbol=ETHUSD&step=5&levels=10&days=30", headers=h).get_json()
-    assert j["max_lots"] == 2 and j["cycles"] == 2 and j["res"] == "3m" and j["first"] == 100      # buys at 95 and 90
-    assert abs(j["cycle_vol"] - (2 * 2 * 100 - 5 * 4)) < 1e-9 and "history_days" in j
-    j = c.get("/api/plan/replay?symbol=ETHUSD&step=5&levels=1&days=300", headers=h).get_json()
-    assert j["max_lots"] == 1 and j["res"] == "3m"
-    j = c.get("/api/plan/replay?symbol=ETHUSD&step=5&levels=10&bottom=95&days=30", headers=h).get_json()
-    assert j["max_lots"] == 1                                                                    # floor at 95
-    assert set(seen) == {"3m"}
-    assert "out of date" in c.get("/api/plan/replay?symbol=ETHUSD&step_pct=5&levels=2&days=30", headers=h).get_json()["error"]
-    assert c.get("/api/plan/replay?symbol=ETHUSD&step=0&levels=2&days=30", headers=h).status_code == 400
-    assert c.get("/api/plan/replay?symbol=ETHUSD&step=1&levels=0&days=30", headers=h).status_code == 400
-    assert c.get("/api/plan/replay?symbol=ETHUSD&step=1&levels=2&days=999", headers=h).status_code == 400
-
-
 def test_plan_context_shows_balance_and_other_bots_on_the_same_keys():
     _fresh_base()
     c, sec, _ = setup()
@@ -757,10 +703,17 @@ def test_new_bot_leverage_falls_back_to_the_accounts_other_bots():
     assert c.get("/api/bots/BhavuSNXX/plan", headers=h).get_json()["leverage"] == 4.5
 
 
-def test_simulated_cycle_prices_add_up_for_fees():
-    # 3 levels bought at 99, 98, 97 and sold at 100, 99, 98: buy + sell prices add to 591
-    sim = m.simulate_grid([(0, 100, 100, 100, 100), (60, 100, 100, 96.5, 96.5), (120, 96.5, 100.5, 96.5, 100.5)], 1.0, 3600)
-    assert sim["cycles"] == 3 and abs(sim["cycle_vol"] - 591) < 1e-9
+def test_moves_use_fixed_levels_from_the_periods_high_to_its_low():
+    # period high 100, low 96.5, step 1: levels 100, 99, 98, 97 (96 is below the low). The price falls from 100 to 96.5 and back to 100.5
+    cs = [(0, 100, 100, 100, 100), (60, 100, 100, 96.5, 96.5), (120, 96.5, 100.5, 96.5, 100.5)]
+    rep = m.moves_report(cs, 1.0)
+    assert rep["top"] == 100.5 and rep["bottom"] == 96.5 and rep["levels"] == 5     # 100.5, 99.5, 98.5, 97.5, 96.5
+    sim = m.range_cycles(cs, 100, 97, 1.0)                                          # the plan's own range: 100, 99, 98, 97
+    assert sim["cycles"] == 3 and abs(sim["cycle_vol"] - ((99 + 100) + (98 + 99) + (97 + 98))) < 1e-9 and sim["max_lots"] == 3
+    # Bottom and Most lots limit the levels
+    assert m.moves_report(cs, 1.0, bottom=98.5)["levels"] == 3 and m.moves_report(cs, 1.0, max_levels=2)["levels"] == 2
+    with pytest.raises(ValueError):
+        m.moves_report([(0, 1, 100000, 1, 1)], 1.0)                                  # far too many levels
 
 
 def test_stop_after_lots_and_top_price_are_saved_or_blank():

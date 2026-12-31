@@ -4,7 +4,7 @@ import { C, PAD } from './theme';
 import { h, Card, Row, Label, Big, T, Btn, Chip, Field, Msg, Gap, Spin } from './ui';
 import { api, memo } from './api';
 import InstrumentPicker from './picker';
-import { num, money, px, planRange, moneyLeft, paperLossAt, onePassNet, cyclesNet, gridCapital, returnPct, periodName, perDay, span } from './logic';
+import { num, money, px, planRange, moneyLeft, paperLossAt, onePassNet, cyclesNet, capitalOf, returnPct, periodName, perDay, span } from './logic';
 
 const NEW = '__new__';
 const fix = (x) => String(Math.round(x * 1e8) / 1e8);
@@ -22,7 +22,7 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
   const [ctx, setCtx] = useState(null);
   const [ctxErr, setCtxErr] = useState('');
   const [f, setF] = useState({ top: '', bottom: '', step: '', lots: '1', lev: '', cap: '', stop: '', reserve: '', balance: '' });
-  const [rep, setRep] = useState({});                            // past-candle replays, by days
+  const [rep, setRep] = useState({});                            // past-candle counts of the plan's range, by days
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
 
@@ -66,7 +66,7 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
   const reserve = f.reserve !== '' ? num(f.reserve, 0) : auto;
   const left = plan && plan.fits ? moneyLeft({ balance, reserve, keep: plan.keep }) : null;
 
-  // the same plan, replayed on past prices: your exact step, the floor and the number of levels, on 3 minute candles
+  // the plan's own range (your Top down to the Bottom actually used, your step) walked over past prices: 30 days, then 12 months
   const levels = plan && plan.fits ? plan.levels : 0;
   const floorUsed = plan && plan.fits ? plan.bottomUsed : 0;
   useEffect(() => {
@@ -75,12 +75,11 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
     let live = true;
     const t = setTimeout(async () => {
       try {
-        const a = await api.replay(symbol, step, levels, floorUsed, 30);
+        const a = await api.rangeCycles(symbol, top, floorUsed, step, 30);
+        if (a.peak_cost === undefined) throw new Error('The server is out of date: update it, then open this screen again.');
         if (live) setRep((r) => ({ ...r, 30: a }));
-        const y = await api.replay(symbol, step, levels, floorUsed, 365);
+        const y = await api.rangeCycles(symbol, top, floorUsed, step, 365);
         if (live) setRep((r) => ({ ...r, 30: a, 365: y }));
-        const g = await api.rangeCycles(symbol, top, floorUsed, step, 365);
-        if (live) setRep((r) => ({ ...r, 30: a, 365: y, range: g }));
       } catch (e) { if (live) setRep((r) => ({ ...r, err: e.message })); }
     }, 900);
     return () => { live = false; clearTimeout(t); };
@@ -134,19 +133,13 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
 
   const r30 = rep[30], r365 = rep[365];
   const est = (r, days) => {
-    if (!r || !plan) return null;
+    if (!r || !plan || !contract) return null;
     const p = cyclesNet({ cycles: r.cycles, vol: r.cycle_vol, lotsPerLevel: lotsPer, step, contract });
     const real = Math.min(days, r.history_days || days);                    // days of history really there
-    const cap = gridCapital({ anchor: r.anchor, step, lots: r.max_lots, contract, lotsPerLevel: lotsPer });
-    return { cycles: r.cycles, profit: p, perDay: perDay(p, real), ret: returnPct(p, cap), days, lots: r.max_lots * lotsPer, short: real < days - 1 ? Math.max(1, Math.round(real)) : 0 };
+    const cap = capitalOf({ peakCost: r.peak_cost, contract, lotsPerLevel: lotsPer });
+    return { cycles: r.cycles, profit: p, perDay: perDay(p, real), ret: returnPct(p, cap), cap, days, lots: r.max_lots * lotsPer, short: real < days - 1 ? Math.max(1, Math.round(real)) : 0 };
   };
   const e30 = est(r30, 30), e365 = est(r365, 365);
-  const rr = rep.range;
-  const eRange = rr && plan && contract ? (() => {
-    const p = cyclesNet({ cycles: rr.cycles, vol: rr.cycle_vol, lotsPerLevel: lotsPer, step, contract });
-    const real = Math.min(365, rr.history_days || 365);
-    return { cycles: rr.cycles, profit: p, perDay: perDay(p, real), lots: rr.max_lots * lotsPer, short: real < 364 ? Math.max(1, Math.round(real)) : 0 };
-  })() : null;
   const atPrice = plan && plan.fits && contract && price ? paperLossAt({ top, step, levels: plan.levels, price, contract, lotsPerLevel: lotsPer }) : null;
   const pass = plan && plan.fits && contract ? onePassNet({ top, step, levels: plan.levels, contract, lotsPerLevel: lotsPer }) : 0;
   const retLine = (e) => (e.ret === null || e.ret === undefined ? null : h(T, { color: C.sky, size: 13 }, `Estimated return ${e.ret}% on max capital, ${periodName(e.days)}`));
@@ -212,23 +205,17 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
       plan && plan.fits ? h(Card, null,
         h(Label, null, 'Estimated profit'),
         h(Gap, { n: 6 }),
-        !rr && !rep.err ? h(T, { color: C.dim, size: 13 }, 'Counting the last 12 months in this range...') : null,
-        eRange ? h(View, null,
-          h(Label, null, 'This range, last 12 months'),
-          h(T, { style: { marginTop: 4 } }, `${since(eRange, 'Every level from ' + px(top) + ' to ' + px(bottomUsed))}: ${eRange.cycles} cycles, ${money(eRange.profit, 2)} (about ${money(eRange.perDay, 2)} a day), up to ${eRange.lots} lots held at once.`),
-          h(T, { color: C.dim, size: 12, style: { marginTop: 4 } }, 'A cycle is one lot bought at a level and sold one step higher. A level can do it again and again.')) : null,
-        h(T, { color: C.dim, size: 13, style: { marginTop: 8 } }, `For info, one pass (every lot bought and sold once): ${money(pass, 2)}.`),
-        h(Gap, { n: 10 }),
-        h(Label, null, 'Same plan replayed from today\'s price'),
+        h(Label, null, `Your range ${px(top)} down to ${px(bottomUsed)}, every ${px(step)}, on real past prices`),
         rep.err ? h(T, { color: C.red, size: 13 }, rep.err) : null,
-        !r30 && !rep.err ? h(T, { color: C.dim, size: 13 }, 'Counting from past candles...') : null,
-        e30 ? h(T, { style: { marginTop: 4 } }, `${since(e30, 'Last 30 days')}: ${e30.cycles} cycles, ${money(e30.profit, 2)} (about ${money(e30.perDay, 2)} a day), up to ${e30.lots} lots held.`) : null,
+        !r30 && !rep.err ? h(T, { color: C.dim, size: 13 }, 'Counting the last 30 days...') : null,
+        e30 ? h(T, { style: { marginTop: 4 } }, `${since(e30, 'Last 30 days')}: ${e30.cycles} cycles, ${money(e30.profit, 2)} (about ${money(e30.perDay, 2)} a day), up to ${e30.lots} lots held at once, costing at most ${money(e30.cap, 0)}.`) : null,
         e30 ? retLine(e30) : null,
-        r30 && !r365 && !rep.err ? h(T, { color: C.dim, size: 13 }, 'Checking the last 12 months...') : null,
-        e365 ? h(T, { style: { marginTop: 4 } }, `${since(e365, 'Last 12 months')}: ${e365.cycles} cycles, ${money(e365.profit, 2)} (about ${money(e365.perDay, 2)} a day), up to ${e365.lots} lots held.`) : null,
+        r30 && !r365 && !rep.err ? h(T, { color: C.dim, size: 13 }, 'Counting the last 12 months...') : null,
+        e365 ? h(T, { style: { marginTop: 4 } }, `${since(e365, 'Last 12 months')}: ${e365.cycles} cycles, ${money(e365.profit, 2)} (about ${money(e365.perDay, 2)} a day), up to ${e365.lots} lots held at once, costing at most ${money(e365.cap, 0)}.`) : null,
         e365 ? retLine(e365) : null,
         e365 && e365.perDay > 0 ? h(T, { color: C.sky, style: { marginTop: 6 } }, `A full pass of ${money(pass, 0)} at that pace takes ${span(Math.ceil(pass / e365.perDay))}.`) : null,
-        h(T, { color: C.dim, size: 12, style: { marginTop: 8 } }, 'The replay uses your exact step on the real prices (3 minute candles). It starts at the first price of each period, buys no lower than the floor and holds at most Max position. It is a guide from history, not a promise.')) : null,
+        h(T, { color: C.dim, size: 13, style: { marginTop: 8 } }, `For info, one pass (every lot bought and sold once): ${money(pass, 2)}.`),
+        h(T, { color: C.dim, size: 12, style: { marginTop: 8 } }, 'A cycle is one lot bought at a level and sold one step higher; a level can do it again and again. The count walks the real prices (3 minute candles) over your fixed levels, wherever the price started. It is a guide from history, not a promise.')) : null,
 
       plan && plan.fits ? h(Card, null,
         h(Label, null, 'Money on the account'),
