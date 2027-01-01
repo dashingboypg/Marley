@@ -1,0 +1,121 @@
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import onetime as ot
+import test_marley_api as t
+m = t.m
+
+
+def plan(buy=None, sell=None, rnd=0.2, price=10.0, tick=0.001, position=0, open_sell=0, open_orders=0, free=1000.0, cap=90, lev=10.0):
+    return ot.build_plan(buy and ot.parse_side(buy, "buy"), sell and ot.parse_side(sell, "sell"), rnd, price=price, tick=tick,
+                         contract=1.0, leverage=lev, position=position, open_sell_lots=open_sell, open_orders=open_orders,
+                         free_margin=free, cap=cap)
+
+
+def test_prices_round_to_point_two_and_never_repeat():
+    p = plan(buy={"top": 9.9, "bottom": 9.0, "step": 0.15, "lots": 1})
+    prices = [x for x, _ in p["buys"]]
+    assert all(abs(x / 0.2 - round(x / 0.2)) < 1e-6 for x in prices)
+    assert len(prices) == len(set(prices)) and prices == sorted(prices, reverse=True)
+
+
+def test_rounding_is_never_finer_than_the_tick_and_blank_means_tick():
+    assert ot.unit_for(0.01, 0.05) == 0.05
+    assert ot.unit_for(0, 0.05) == 0.05
+    assert ot.unit_for(0.2, 0.05) == 0.2
+
+
+def test_buys_only_below_price_sells_only_above_and_it_says_so():
+    p = plan(buy={"top": 10.4, "bottom": 9.4, "step": 0.2, "lots": 2}, sell={"from": 9.6, "to": 10.6, "step": 0.2, "lots": 1}, position=50)
+    assert max(x for x, _ in p["buys"]) < 10.0 and min(x for x, _ in p["sells"]) > 10.0
+    assert len(p["notes"]) == 2 and p["ok"]
+
+
+def test_sells_are_limited_to_lots_held_no_short_selling():
+    p = plan(sell={"from": 10.2, "to": 11.0, "step": 0.2, "lots": 2}, position=5)          # 5 levels x 2 = 10 lots
+    assert not p["ok"] and "reduce-only" in p["errors"][0]
+    assert plan(sell={"from": 10.2, "to": 11.0, "step": 0.2, "lots": 2}, position=10)["ok"]
+    assert not plan(sell={"from": 10.2, "to": 11.0, "step": 0.2, "lots": 2}, position=10, open_sell=2)["ok"]
+
+
+def test_margin_shortfall_and_order_limit_stop_everything():
+    p = plan(buy={"top": 9.8, "bottom": 9.0, "step": 0.2, "lots": 10}, free=20.0)
+    assert not p["ok"] and "short" in p["errors"][0] and p["margin"] > 20
+    p = plan(buy={"top": 9.8, "bottom": 5.0, "step": 0.2, "lots": 1}, cap=10)
+    assert not p["ok"] and "limit" in p["errors"][0]
+    assert not plan(buy={"top": 9.8, "bottom": 9.0, "step": 0.2, "lots": 1}, open_orders=88, cap=90)["ok"]
+
+
+def test_bad_input_is_a_plain_error():
+    for bad in ({"top": "x", "bottom": 1, "step": 1}, {"top": 5, "bottom": 9, "step": 1}, {"top": 9, "bottom": 5, "step": 0}):
+        try:
+            ot.parse_side(bad, "buy")
+            assert False
+        except ValueError:
+            pass
+    assert ot.parse_side({"top": "", "bottom": "", "step": ""}, "buy") is None
+
+
+class FakeDelta:
+    def __init__(self, position=20):
+        self.position, self.placed, self.cancelled = position, [], 0
+        self.mine = [{"id": 1, "side": "buy", "price": 9.0, "lots": 1}]
+
+    def state(self, key, secret, sym):
+        return {"price": 10.0, "tick": 0.001, "contract": 1.0, "position": self.position, "open_sell_lots": 0,
+                "open_orders": 3, "mine": self.mine}
+
+    def place(self, key, secret, sym, buys, sells, batch):
+        self.placed.append((sym, buys, sells))
+        return {"placed": len(buys) + len(sells), "failed": [], "stopped_early": False, "not_tried": 0}
+
+    def cancel(self, key, secret, sym):
+        self.cancelled += 1
+        return {"cancelled": 1, "failed": 0}
+
+
+def onetime_app(fake, running=False):
+    m.save_users({"bhavu": {"pw": m.hash_pw("correct horse battery"), "bots": ["BhavuSox"], "tv": 0},
+                  "me": {"pw": m.hash_pw("another long password"), "bots": ["SKSNXX"], "tv": 0}})
+    app = m.create_app(secrets_client=t.FakeSecrets(), sign_key="test-key", active=lambda n: running, price=lambda s: 10.0,
+                       account_view=lambda k, s: {"asset": "USD", "balance": 500.0, "available": 420.0}, onetime=fake)
+    c = app.test_client()
+    return c, t.login(c)[1]
+
+
+BODY = {"buy": {"top": 9.8, "bottom": 9.0, "step": 0.2, "lots": 1}, "sell": {"from": 10.2, "to": 10.6, "step": 0.2, "lots": 1}, "round": "0.2"}
+
+
+def test_preview_places_nothing_and_place_needs_confirm():
+    f = FakeDelta()
+    c, h = onetime_app(f)
+    r = c.post("/api/onetime/BhavuSox/preview", headers=h, json=BODY).get_json()
+    assert r["ok"] and r["orders"] == 8 and f.placed == []
+    assert c.post("/api/onetime/BhavuSox/place", headers=h, json=BODY).status_code == 400
+    assert f.placed == []
+    out = c.post("/api/onetime/BhavuSox/place", headers=h, json={**BODY, "confirm": True}).get_json()
+    assert out["placed"] == 8 and len(f.placed) == 1 and len(f.placed[0][2]) == 3
+
+
+def test_refused_while_a_bot_runs_on_the_instrument():
+    f = FakeDelta()
+    c, h = onetime_app(f, running=True)
+    r = c.post("/api/onetime/BhavuSox/preview", headers=h, json=BODY).get_json()
+    assert not r["ok"] and "running" in r["errors"][0]
+    assert c.post("/api/onetime/BhavuSox/place", headers=h, json={**BODY, "confirm": True}).status_code == 400
+    assert f.placed == []
+
+
+def test_sells_beyond_the_position_are_refused_by_the_server():
+    f = FakeDelta(position=1)
+    c, h = onetime_app(f)
+    r = c.post("/api/onetime/BhavuSox/place", headers=h, json={**BODY, "confirm": True})
+    assert r.status_code == 400 and f.placed == []
+
+
+def test_other_users_bot_and_cancel():
+    f = FakeDelta()
+    c, h = onetime_app(f)
+    assert c.post("/api/onetime/SKSNXX/preview", headers=h, json=BODY).status_code == 404
+    assert c.post("/api/onetime/BhavuSox/cancel", headers=h).get_json()["cancelled"] == 1 and f.cancelled == 1
+    s = c.get("/api/onetime/BhavuSox", headers=h).get_json()
+    assert s["round"] == 0.2 and s["mine"] == f.mine and s["blocked"] is False

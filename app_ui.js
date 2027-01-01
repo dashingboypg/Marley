@@ -96,6 +96,12 @@ export function Icon({ name, color = '#8ea0bd', size = 26 }) {
     return box({ width: size, height: size, flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' },
       [12, 22, 16].map((hh, i) => h(View, { key: i, style: { width: 6 * u, height: hh * u, borderRadius: 2 * u, backgroundColor: color } })));
   }
+  if (name === 'once') {                                             // one-time orders: two dots and a line
+    return box({ width: size, height: size, alignItems: 'center', justifyContent: 'center' },
+      [h(View, { key: 'a', style: { width: 8 * u, height: 8 * u, borderRadius: 4 * u, backgroundColor: color } }),
+        h(View, { key: 'b', style: { width: 3 * u, height: 8 * u, backgroundColor: color } }),
+        h(View, { key: 'c', style: { width: 8 * u, height: 8 * u, borderRadius: 4 * u, borderWidth: 3 * u, borderColor: color } })]);
+  }
   if (name === 'back') return h(Text, { style: { color, fontSize: size * 1.5, lineHeight: size * 1.5, marginTop: -4 } }, '\u2039');
   return null;
 }

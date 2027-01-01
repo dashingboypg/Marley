@@ -98,7 +98,8 @@ export default function Home({ bots, error, loading, onRefresh, onOpen, act, bus
     h(Row, { style: { marginBottom: 16 } },
       h(QuickLink, { icon: 'ladder', title: 'Bot', onPress: () => go('bot') }),
       h(QuickLink, { icon: 'target', title: 'Strategy', onPress: () => go('strategy') }),
-      h(QuickLink, { icon: 'bars', title: 'Analyze', onPress: () => go('analyze') })),
+      h(QuickLink, { icon: 'bars', title: 'Analyze', onPress: () => go('analyze') }),
+      h(QuickLink, { icon: 'once', title: 'Once', onPress: () => go('once') })),
     h(Msg, { kind: 'error' }, error),
     h(LowMoney, { low: data && data.low, onOpen }),
     bots.length === 0 && !loading

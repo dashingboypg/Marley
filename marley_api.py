@@ -27,6 +27,7 @@ from typing import Callable, Dict, List, Optional
 from flask import Flask, jsonify, request, g
 from botstore import BotStore
 from candles import RES_SECONDS
+from onetime import RealOneTime, build_plan, parse_side, batch_id, DEFAULT_ROUND, _num
 from formulas import CANDLE_SIZES, DEFAULT_CANDLE, history_days, keep_at_least, level_count, range_cycles
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
@@ -609,7 +610,8 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
                instruments: Callable = public_instruments, restarting: Callable = service_restarting,
                delta_view: Callable = real_delta_view, account_view: Callable = real_account_view,
                fills_view: Callable = real_fills,
-               updater: Callable = start_update, update_state: Callable = update_info) -> Flask:
+               updater: Callable = start_update, update_state: Callable = update_info,
+               onetime: Optional[object] = None) -> Flask:
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 32 * 1024
     if candle_fetcher is None:
@@ -1385,6 +1387,137 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
         setup_cache.pop(name, None)
         log.warning("user %s: new bot %s on the keys of %s for %s", g.name, name, src, sym)
         return jsonify({"ok": True, "name": name, "setup_needed": missing_setup(name)}), 201
+
+    # ---- one-time order ladder: orders placed once on Delta, nothing automatic afterwards (see onetime.py)
+    ot = onetime if onetime is not None else RealOneTime()
+
+    def ot_context(name):
+        """The keys, instrument, leverage and order limit of the chosen bot, or an error response."""
+        if not owned(name):
+            return None, err("no such bot", 404)
+        try:
+            low = {k.lower(): v for k, v in sec().get(name).items()}
+        except Exception as e:
+            return None, err(f"cannot read settings: {type(e).__name__}", 502)
+        sym, key, secret = str(low.get("symbol") or "").upper(), str(low.get("api_key") or ""), str(low.get("api_secret") or "")
+        if not (sym and key and secret):
+            return None, err("This bot has no instrument or keys yet. Finish its setup first.", 400)
+        try:
+            lev = float(low.get("leverage") or 0)
+        except (TypeError, ValueError):
+            lev = 0.0
+        try:
+            cap = int(float(low.get("max_open_orders") or 90))
+        except (TypeError, ValueError):
+            cap = 90
+        return {"name": name, "symbol": sym, "key": key, "secret": secret, "leverage": lev if lev > 0 else 1.0, "cap": cap}, None
+
+    def ot_blocker(key, sym):
+        """A bot (anyone's) that is running on this very account and instrument: orders placed here would clash with it."""
+        for u in load_users().values():
+            for b in u.get("bots", []):
+                try:
+                    d0 = {k.lower(): v for k, v in sec().get(b).items()}
+                except Exception:
+                    continue
+                if str(d0.get("api_key", "")) == key and str(d0.get("symbol", "")).upper() == sym and status_of(b) != "stopped":
+                    return b if b in g.user.get("bots", []) else "another bot"
+        return None
+
+    def ot_plan(ctx):
+        b = request.get_json(silent=True) or {}
+        try:
+            buy, sell = parse_side(b.get("buy"), "buy"), parse_side(b.get("sell"), "sell")
+            raw = str(b.get("round", "")).strip()
+            rounding = _num(raw, "Round to") if raw else 0.0
+            if rounding < 0:
+                raise ValueError("Round to must not be negative")
+        except ValueError as e:
+            return None, err(str(e))
+        try:
+            st = ot.state(ctx["key"], ctx["secret"], ctx["symbol"])
+        except Exception as e:
+            return None, err("Could not read this instrument from Delta (" + str(getattr(e, "code", e))[:60] + ").", 502)
+        free = None
+        try:
+            free = float(account_view(ctx["key"], ctx["secret"])["available"])
+        except Exception:
+            pass
+        plan = build_plan(buy, sell, rounding, price=st["price"], tick=st["tick"], contract=st["contract"], leverage=ctx["leverage"],
+                          position=st["position"] or 0, open_sell_lots=st["open_sell_lots"], open_orders=st["open_orders"],
+                          free_margin=free, cap=ctx["cap"])
+        if st["position"] is None and sell:
+            plan["errors"].append("Could not read your position from Delta, so the sells cannot be checked.")
+        blocker = ot_blocker(ctx["key"], ctx["symbol"])
+        if blocker:
+            plan["errors"].insert(0, (f"Bot {blocker} is running" if blocker != "another bot" else "A bot is running") +
+                                   " on this account and instrument. Stop it first: its restart would cancel these orders and its lots would clash with them.")
+        plan["ok"] = not plan["errors"]
+        plan.update({"symbol": ctx["symbol"], "price": st["price"], "position": st["position"], "contract": st["contract"]})
+        return (plan, st), None
+
+    @app.get("/api/onetime/<name>")
+    @auth
+    def onetime_state(name):
+        ctx, e = ot_context(name)
+        if e:
+            return e
+        try:
+            st = ot.state(ctx["key"], ctx["secret"], ctx["symbol"])
+        except Exception as ex_:
+            return err("Could not read this instrument from Delta (" + str(getattr(ex_, "code", ex_))[:60] + ").", 502)
+        free = None
+        try:
+            free = float(account_view(ctx["key"], ctx["secret"])["available"])
+        except Exception:
+            pass
+        return jsonify({"name": name, "symbol": ctx["symbol"], "price": st["price"], "tick": st["tick"], "position": st["position"],
+                        "open_sell_lots": st["open_sell_lots"], "mine": st["mine"], "free_margin": free, "leverage": ctx["leverage"],
+                        "cap": ctx["cap"], "round": DEFAULT_ROUND, "blocked": bool(ot_blocker(ctx["key"], ctx["symbol"]))})
+
+    @app.post("/api/onetime/<name>/preview")
+    @auth
+    def onetime_preview(name):
+        ctx, e = ot_context(name)
+        if e:
+            return e
+        res, e = ot_plan(ctx)
+        return e if e else jsonify(res[0])
+
+    @app.post("/api/onetime/<name>/place")
+    @auth
+    def onetime_place(name):
+        ctx, e = ot_context(name)
+        if e:
+            return e
+        if (request.get_json(silent=True) or {}).get("confirm") is not True:
+            return err("Confirm first: the orders are placed only after you confirm the preview.")
+        res, e = ot_plan(ctx)                                  # counted again on fresh numbers: the price may have moved
+        if e:
+            return e
+        plan = res[0]
+        if not plan["ok"]:
+            return jsonify({"error": plan["errors"][0], "plan": plan}), 400
+        out = ot.place(ctx["key"], ctx["secret"], ctx["symbol"], plan["buys"], plan["sells"], batch_id())
+        home_cache.pop(g.name, None)
+        money_cache.pop(g.name, None)
+        log.warning("user %s: one-time ladder on %s (%s): %s buys, %s sells -> %s placed, %s refused", g.name, name, ctx["symbol"],
+                    len(plan["buys"]), len(plan["sells"]), out["placed"], len(out["failed"]))
+        return jsonify({**out, "wanted": plan["orders"]})
+
+    @app.post("/api/onetime/<name>/cancel")
+    @auth
+    def onetime_cancel(name):
+        ctx, e = ot_context(name)
+        if e:
+            return e
+        try:
+            out = ot.cancel(ctx["key"], ctx["secret"], ctx["symbol"])
+        except Exception as ex_:
+            return err("Could not cancel on Delta (" + str(getattr(ex_, "code", ex_))[:60] + ").", 502)
+        home_cache.pop(g.name, None)
+        log.warning("user %s: cancelled one-time orders on %s -> %s", g.name, name, out)
+        return jsonify(out)
 
     # ---- public-candle analysis
     @app.get("/api/moves")

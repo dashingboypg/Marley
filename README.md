@@ -74,3 +74,12 @@ The start-price replay is gone. Analyze (`/api/moves`) walks fixed levels from t
 **Lots bought by hand.** Each one gets exactly one sell, placed one lot at a time: if the nearest sell is 2 or more steps above today's price the new sell goes one step below the nearest sell; otherwise one step above the farthest sell. (With no sells yet, just above the price.) Never two sells at one price. The bot's automatic catch-up and `bot repair` both use this rule; `bot repair` also accepts Delta holding MORE lots than the record (it refuses when Delta holds fewer).
 
 **Analyze: two ways to count.** "From the start price" (the default) treats the first price of the period as Top, as for a bot started then, so there are no lots above it; "Whole range" uses the period's highest price as Top. Bottom is the period's lowest in both. The same Top, Bottom, step and candles give the same numbers as Strategy (`/api/moves?start=1`).
+
+## Place orders once (one-time ladder)
+Home -> Once. Puts a buy ladder (Top down to Bottom) and/or a sell ladder (From up to To) on Delta **once**. No bot runs, and nothing is placed again when an order fills.
+- Preview first (every price, lots, margin); nothing is sent until you confirm.
+- Prices are rounded to 0.2 by default (never finer than the tick). Buys only below the price, sells only above it.
+- Sells are reduce-only: they can only close lots you already hold, so no short selling.
+- If margin is short, the order limit is passed or the sells exceed your lots, nothing is placed and the shortfall is shown.
+- Refused while a bot is running on the same account and instrument (a bot restart would cancel these orders).
+- The orders are tagged `so-`. The bots never touch them; "Cancel these orders" cancels exactly these.

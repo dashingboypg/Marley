@@ -1,3 +1,1 @@
-Meryl build 2027-01-01a (Analyze: count from the start price or over the whole range)
-bot: clean start rebuilds grid; strict secret rows; plain-words Delta errors; held lots sell just above the price (no cost floor)
-app: grid-replay moves, 3/6/12 month look-back, capital calculator, live Delta view, invite sign-up, instrument picker
+Meryl build 2027-01-01b (Place orders once: a one-time buy/sell ladder)
