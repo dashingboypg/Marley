@@ -17,7 +17,8 @@ cd ~/Marley && git pull && bash update.sh
 |---|---|
 | `bot start NAME` | starts; reads your Delta position and the secret, lays the whole grid fresh |
 | `bot stop NAME` | stops and cancels its pending orders (position stays) |
-| `bot restart NAME` | stop + cancel + start: a new grid from your position and current settings |
+| `bot restart NAME` | stop, cancel the bot's own orders, start: the SAVED grid is laid again at the same prices (same as `bot repair`) |
+| `bot fresh NAME` | a NEW grid from your position at today's price: the only command that moves the grid |
 | `bot restart NAME --keep-orders` | restart without touching the live orders |
 | `bot preview NAME` | shows the grid it would lay, places nothing |
 | `bot logs NAME` / `bot status NAME` / `bot list` | look at it |
@@ -67,7 +68,9 @@ The start-price replay is gone. Analyze (`/api/moves`) walks fixed levels from t
 
 **Updates from the phone.** Every successful app build is published as the public release `latest` (file `Meryl.apk`, notes `build=<number>`); Account > App version checks it and has a Download button (Android still asks you to tap Install). Admin only: Account > Server > Update the server runs the fixed command `git pull --ff-only && bash update.sh` in its own systemd unit (`marley-update`) and shows the end of `update.log`. It needs passwordless `sudo` for the server's user (the default on EC2) and changes nothing else; running bots are not restarted.
 
-**Repair grid.** `bot repair NAME` (or the Repair grid button on the Bot screen) compares the lots held on Delta with the bot's own record. If they agree it cancels only that bot's own open orders and leaves a marker (`state-NAME/SYMBOL.keep_grid`); the bot's next start lays its orders again at the SAVED sell prices on the SAME grid. If they disagree nothing is changed and the reason is shown. `bot repair NAME --check` only looks. Plain `bot restart` is different: it builds a new grid at today's price.
+**Restart keeps the grid.** `bot restart NAME` (same as `bot repair NAME`; `--check` only looks) cancels only the bot's own orders and the bot lays them again at the SAVED sell prices on the SAME grid. Stop then Start behaves the same. Lots bought by hand get a sell (nearest sell minus a step, or the farthest plus a step); lots sold by hand drop the highest sells. Only `bot fresh NAME` (app: Start fresh grid) builds a new grid at today's price.
+**Settings.** Changing Step or Counter Step re-lays the whole grid on the new step (the anchor and lots stay; the lowest sell stays where it is). Order size and Max position only apply to buys placed afterwards, and never move or remove sells already placed.
+**Safety.** The bot's record is written whole or not at all; a damaged record stops the bot instead of laying a new grid. Start, Restart, Repair and Start fresh grid are refused while another bot runs on the same Delta account and instrument, and only one command per bot runs at a time.
 
 **Order range.** `Order_Range_Pct` (the app calls it Buy range) now limits only how far below the price buys are placed. Every lot you hold keeps its sell on Delta, however far above the price (the order limit still caps the total, nearest sells first). An empty row means 10, and the Bot screen now shows that 10 instead of an empty box. A sell Delta refuses is retried after a minute, not every tick.
 

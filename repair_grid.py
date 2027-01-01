@@ -4,7 +4,7 @@ Repair a bot's grid WITHOUT moving any price.
     python repair_grid.py BhavuSNXX --live           # only looks and reports
     python repair_grid.py BhavuSNXX --live --yes     # cancels the bot's own orders so it can lay them again
 
-It compares the lots you really hold on Delta with the bot's own record. Only when Delta holds the same lots, or MORE (bought by hand: they get sells), does it cancel the
+It compares the lots you really hold on Delta with the bot's own record. Lots bought by hand get sells, lots sold by hand lose their highest sells. It cancels the
 bot's own open orders (never other orders, never the position) and leave a marker, so the bot's next start lays
 the orders again at the SAVED prices instead of building a new grid at today's price. When they disagree it
 changes nothing and says what differs. Normally used through:  bot repair NAME
@@ -26,11 +26,10 @@ def assess(ledger, pos, orders, prefix):
         rep["ok"], rep["why"] = False, "could not read your position from Delta"
     elif not open_lots:
         rep["ok"], rep["why"] = False, "the bot's record holds no lots, so there is no grid to repair (use Start)"
-    elif pos[0] < len(open_lots):
-        rep["ok"], rep["why"] = False, f"Delta shows {pos[0]} lots but the bot's record has {len(open_lots)} (some were sold outside the bot)"
     else:
         rep["ok"], rep["why"] = True, ""
     rep["extra"] = max(0, rep["delta"] - rep["held"]) if rep["ok"] else 0          # lots bought by hand: they get sells at the repair
+    rep["gone"] = max(0, rep["held"] - rep["delta"]) if rep["ok"] else 0           # lots sold by hand: their highest sells are dropped
     return rep
 
 
@@ -40,6 +39,8 @@ def words(rep):
         lines.append(f"saved sell prices: {rep['sells'][0]} up to {rep['sells'][-1]}  ({len(rep['sells'])} lots)")
     if rep.get("extra"):
         lines.append(f"{rep['extra']} lot(s) were bought outside the bot: the repair gives them sells (nearest sell minus a step, or the farthest plus a step)")
+    if rep.get("gone"):
+        lines.append(f"{rep['gone']} lot(s) were sold outside the bot: the repair drops their highest sells")
     sb = sum(1 for o in rep["mine"] if o.get("side") == "buy")
     lines.append(f"the bot's open orders now: {sb} buys, {len(rep['mine']) - sb} sells" +
                  (f"   (other orders on this market, left alone: {rep['others']})" if rep["others"] else ""))
@@ -50,6 +51,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("name"); ap.add_argument("--region", default="ap-south-1")
     ap.add_argument("--live", action="store_true"); ap.add_argument("--yes", action="store_true")
+    ap.add_argument("--fresh", action="store_true", help="cancel the bot's orders and ask the next start for a NEW grid at today's price")
     a = ap.parse_args(argv)
     base = os.path.dirname(os.path.abspath(__file__))
     key, sec, d = load_bot(a.name, a.region)
@@ -65,6 +67,10 @@ def main(argv=None):
     rep = assess(ledger, ex.position(), open_orders(client, ex.product_id), f"sb-{sym}-")
     for l in words(rep):
         print(l)
+    if a.fresh:
+        rep["ok"] = True
+        if not a.yes:
+            print("Fresh grid: would cancel the bot's orders; the next start lays a NEW grid at today's price. Run again with --yes."); return 0
     if not rep["ok"]:
         print("NOT repaired, nothing was changed: " + rep["why"] + "."); return 3
     if not a.yes:
@@ -79,8 +85,11 @@ def main(argv=None):
     left = [o for o in open_orders(client, ex.product_id) if dec(str(o.get("client_order_id") or "")).startswith(f"sb-{sym}-")]
     if failed or left:
         print(f"NOT finished: {len(left)} of the bot's orders are still open. Nothing else was changed."); return 1
-    open(os.path.join(state, f"{sym}.keep_grid"), "w").write("repair\n")
-    print(f"cancelled {len(rep['mine'])} of the bot's orders. Its next start lays them again at the saved prices.")
+    if a.fresh:
+        open(os.path.join(state, f"{sym}.fresh_grid"), "w").write("fresh\n")
+        print(f"cancelled {len(rep['mine'])} of the bot's orders. Its next start lays a NEW grid at today's price.")
+    else:
+        print(f"cancelled {len(rep['mine'])} of the bot's orders. Its next start lays them again at the saved prices.")
     return 0
 
 

@@ -152,7 +152,7 @@ class Runner:
             return []
         u["rein"].L.mode = u.get("effective_mode", self._mode(sym))
         acts = u["rein"].tick(price)
-        open(rpath, "w").write(u["rein"].L.to_json())
+        self._write(rpath, u["rein"].L.to_json())
         return acts
 
     CFG_KEYS = ("order_qty", "start_lots", "total_capital", "leverage", "max_live_sells", "grow_pct", "inventory_cap", "ceiling_price", "flat_sells", "compound", "sync_position", "auto_split", "order_range_pct", "max_deploy_frac", "live_buys",
@@ -180,32 +180,51 @@ class Runner:
             self.set_mode(sym, "run")
         if not meta:                                   # first run: ignore everything bought before now
             meta = {"since_us": int(time.time() * 1e6), "anchor": ic.get("anchor")}
-        ledger = Ledger.from_json(open(lpath).read()) if os.path.exists(lpath) else None
-        keep_mark = os.path.join(self.dir, f"{sym}.keep_grid")      # written by repair_grid.py: orders were cancelled on purpose
-        keep_grid = os.path.exists(keep_mark) and ledger is not None
+        ledger = None
+        if os.path.exists(lpath):
+            try:
+                ledger = Ledger.from_json(open(lpath).read())
+            except Exception as e:                     # never lay a new grid over a record we cannot read
+                raise SystemExit(f"{sym}: the bot's record ({lpath}) is damaged ({type(e).__name__}); not starting, "
+                                 "so nothing is placed. Restore it from state-backups or ask for help.")
+        fresh_mark = os.path.join(self.dir, f"{sym}.fresh_grid")     # written by "Start fresh grid": lay a new grid at today's price
+        old_mark = os.path.join(self.dir, f"{sym}.keep_grid")        # older repairs left this one; it means nothing now
+        fresh = os.path.exists(fresh_mark) and ledger is not None
         eng = None
         if ledger or meta.get("anchor"):
             eng = Engine(cfg, mex, meta["anchor"], ledger)
             if ledger:
                 eng.catch_up()                         # settle fills that happened while we were down
-                if keep_grid:
-                    log.info("%s: repair start, orders are laid again at the saved prices (no new grid)", sym)
-                    pos = ex.position()                # lots bought by hand since: they get their sells now
-                    if pos is not None and pos[0] > eng.held():
-                        n = eng.adopt_extra(pos[0] - eng.held(), ex.price(), pos[1])
-                        cfg.max_inventory = max(cfg.max_inventory, pos[0])
-                        log.info("%s: repair: %s lot(s) bought outside the bot got their sells", sym, n)
-                elif cfg.sync_position and not eng._mine():   # clean start (nothing live): lay the grid fresh
-                    pos = ex.position()                # from the real position and today's settings
+                px = None
+                if fresh and cfg.sync_position and not eng._mine():        # only when you asked for it
+                    pos = ex.position()
                     if pos is not None:
                         px = ex.price()
                         n = eng.rebuild_from_position(pos[0], px, pos[1])
                         meta["anchor"] = eng.anchor
                         cfg.max_inventory = max(cfg.max_inventory, pos[0])
-                        log.info("%s: clean start, grid laid again from %s held lots (average entry %s) "
-                                 "at step %s", sym, pos[0], pos[1], cfg.spacing(px).buy_step)
+                        log.info("%s: fresh grid laid from %s held lots (average entry %s) at today's price %s", sym, pos[0], pos[1], px)
                     else:
                         log.warning("%s: could not read the position; kept the saved grid", sym)
+                else:                                                     # every other start keeps the saved grid and its prices
+                    try:
+                        px = ex.price()
+                        moved = eng.check_step(px)                        # Step changed since the grid was laid: the whole grid follows
+                        if moved:
+                            log.info("%s: Step changed, %s sell(s) laid again on the new step", sym, moved)
+                    except Exception as e:
+                        log.warning("%s: could not check the step (%s); kept the saved grid", sym, e)
+                    if not eng._mine():                                   # nothing live: bring the record in line with Delta's lots
+                        pos = ex.position()
+                        if pos is not None and px is not None:
+                            if pos[0] > eng.held():                       # lots bought by hand: they get their sells
+                                n = eng.adopt_extra(pos[0] - eng.held(), px, pos[1])
+                                cfg.max_inventory = max(cfg.max_inventory, pos[0])
+                                log.info("%s: %s lot(s) bought outside the bot got their sells", sym, n)
+                            elif pos[0] < eng.held():                     # lots sold by hand: their highest sells go
+                                n = eng.retire_extra(pos[0])
+                                log.info("%s: %s lot(s) sold outside the bot; their highest sells were dropped", sym, n)
+                        log.info("%s: start, orders are laid at the saved prices (no new grid)", sym)
         elif ic.get("autostart") and ic.get("adopt_position"):
             ap = dict(ic["adopt_position"])            # trade lots you already hold
             if ap.get("auto"):
@@ -228,19 +247,30 @@ class Runner:
                     n = eng.adopt_extra(pos[0], ex.price(), pos[1])
                     cfg.max_inventory = max(cfg.max_inventory, pos[0])
                     log.info("%s: took over %s lots held on Delta (average entry %s)", sym, n, pos[1])
-        if os.path.exists(keep_mark):                  # used once
-            try:
-                os.remove(keep_mark)
-            except OSError:
-                pass
+        for mk in (fresh_mark, old_mark):              # used once
+            if os.path.exists(mk):
+                try:
+                    os.remove(mk)
+                except OSError:
+                    pass
         return {"cfg": cfg, "ex": ex, "mex": mex, "router": router, "eng": eng, "rein": None,
                 "meta": meta, "next_scan": 0, "ic": ic}
+
+    @staticmethod
+    def _write(path, text):
+        """Write a file so that a crash or power cut leaves the old one whole, never half of the new one."""
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
 
     def _save(self, sym, u):
         lpath, mpath = self._paths(sym)
         if u["eng"]:
-            open(lpath, "w").write(u["eng"].L.to_json())
-        json.dump(u["meta"], open(mpath, "w"))
+            self._write(lpath, u["eng"].L.to_json())
+        self._write(mpath, json.dumps(u["meta"]))
 
     # ---- one pass
     def step(self, sym, u):
@@ -385,6 +415,14 @@ class Runner:
             if u:
                 u["ic"] = ic
                 self._apply(u["cfg"], ic)
+                if u.get("eng"):                       # Step changed while running: the whole grid follows, at once
+                    try:
+                        moved = u["eng"].check_step(u["ex"].price())
+                        if moved:
+                            log.info("%s: Step changed, %s sell(s) laid again on the new step", sym, moved)
+                            self._save(sym, u)
+                    except Exception as e:
+                        log.warning("%s: could not apply the new step yet (%s)", sym, e)
                 if u["rein"]:
                     u["rein"].merge_group = (ic.get("reinvest") or {}).get("merge_group", 5)
             elif ic.get("armed"):

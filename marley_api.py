@@ -603,6 +603,23 @@ def start_update() -> None:
 
 
 # ------------------------------------------------------------------ the app
+class _Busy:
+    """One control command per bot at a time (a double tap must not cancel orders twice)."""
+    def __init__(self):
+        self._lock, self._names = threading.Lock(), set()
+
+    def add_if_free(self, n):
+        with self._lock:
+            if n in self._names:
+                return False
+            self._names.add(n)
+            return True
+
+    def release(self, n):
+        with self._lock:
+            self._names.discard(n)
+
+
 def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Callable = service_active,
                price: Callable = public_price, candle_fetcher: Optional[Callable] = None,
                sign_key: Optional[str] = None, verify: Callable = verify_keys,
@@ -875,22 +892,52 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
                         "setup_needed": missing_setup(name),
                         "state": ledger_numbers(d) if d else None})
 
+    def twin_running(name):
+        """Another bot (anyone's) running on the same Delta account and instrument as this one, or None."""
+        try:
+            me = {k.lower(): v for k, v in sec().get(name).items()}
+        except Exception:
+            return None
+        key, sym = str(me.get("api_key", "")), str(me.get("symbol", "")).upper()
+        if not key or not sym:
+            return None
+        for u in load_users().values():
+            for b2 in u.get("bots", []):
+                if b2 == name:
+                    continue
+                try:
+                    d0 = {k.lower(): v for k, v in sec().get(b2).items()}
+                except Exception:
+                    continue
+                if str(d0.get("api_key", "")) == key and str(d0.get("symbol", "")).upper() == sym and status_of(b2) != "stopped":
+                    return b2 if b2 in g.user.get("bots", []) else "another user's bot"
+        return None
+
     @app.post("/api/bots/<name>/<action>")
     @auth
     def bot_action(name, action):
         if not owned(name):
             return err("no such bot", 404)
-        if action not in ("start", "stop", "restart", "repair", "stop-keep-orders"):
+        if action not in ("start", "stop", "restart", "repair", "fresh", "stop-keep-orders"):
             return err("unknown action", 404)
         b = request.get_json(silent=True) or {}
-        if action in ("start", "restart", "repair"):
+        if action in ("start", "restart", "repair", "fresh"):
             miss = missing_setup(name)
             if miss:
                 return err("finish the setup first: " + ", ".join(miss))
+            twin = twin_running(name)
+            if twin:
+                return err(f"Not started: {twin} is running on the same Delta account and instrument. "
+                           "Two bots on one instrument would cancel and fight over each other's orders. Stop one of them first.", 409)
         if action in ("stop", "stop-keep-orders") and str(b.get("confirm", "")) != name:
             return err("type the bot name to confirm", 400)
         cmd, extra = ("stop", ["--keep-orders"]) if action == "stop-keep-orders" else (action, None)
-        code, out = bot_runner(cmd, name, extra)
+        if not busy_bots.add_if_free(name):
+            return err("Another command on this bot is still running. Wait for it to finish.", 409)
+        try:
+            code, out = bot_runner(cmd, name, extra)
+        finally:
+            busy_bots.release(name)
         log.warning("user %s: %s %s -> %s", g.name, action, name, code)
         if code != 0:
             return err(f"command failed: {out}", 500)
@@ -1389,6 +1436,7 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
         return jsonify({"ok": True, "name": name, "setup_needed": missing_setup(name)}), 201
 
     # ---- one-time order ladder: orders placed once on Delta, nothing automatic afterwards (see onetime.py)
+    busy_bots = _Busy()
     ot = onetime if onetime is not None else RealOneTime()
 
     def ot_context(name):

@@ -97,6 +97,7 @@ class Ledger:
     anchor: Optional[float] = None     # buy-lattice origin; saved so restarts keep the same grid
     position_adopted: bool = False
     bonus_n: int = 0                   # profit-funded extra lots bought so far
+    sig: Optional[list] = None         # the Step / Counter Step this grid was laid with (a change re-lays the sells)
 
     def to_json(self) -> str:
         return json.dumps(asdict(self))
@@ -162,9 +163,58 @@ class Engine:
         self._rc_d, self._rc_n = 0, 0         # position-sync confirmation (not saved)
         self.last_error: Optional[str] = None     # last order the exchange refused (cleared when buys work again)
         self._buy_pause_until = 0.0               # after a refused buy, wait before trying buys again
+        if self.L.sig is None:
+            self.L.sig = self.grid_sig()          # first run, or a record from before this was kept: take today's as the baseline
         self._sell_pause: Dict[str, float] = {}   # a refused sell (e.g. outside Delta's price band) is retried a minute later
 
     # ---- helpers
+    def grid_sig(self) -> list:
+        return [[float(r.price_min), float(r.price_max), float(r.buy_step), float(r.sell_step)] for r in self.cfg.rules]
+
+    def check_step(self, price: float) -> int:
+        """Step or Counter Step changed since this grid was laid: the whole grid follows the new step. The anchor and the
+        lots stay; each sell is laid again on the new steps (the lowest sell stays where it is). Returns the lots moved."""
+        new = self.grid_sig()
+        if self.L.sig is None or self.L.sig == new:
+            self.L.sig = new
+            return 0
+        self.L.sig = new
+        return self.regrid(price)
+
+    def regrid(self, price: float) -> int:
+        opens = sorted(self._open(), key=lambda o: (o.price, o.base))
+        if not opens:
+            return 0
+        groups: List[List[Obl]] = []
+        for o in opens:                                    # lots that shared one sell price keep sharing one
+            if groups and abs(groups[-1][0].price - o.price) < EPS:
+                groups[-1].append(o)
+            else:
+                groups.append([o])
+        p = self.rnd(groups[0][0].price)
+        if p <= price + EPS:
+            lvl = self.level_at_or_below(price)
+            p = self.rnd(lvl + self.cfg.spacing(lvl).sell_step)
+            while p <= price + EPS:
+                p = self.rnd(p + self.cfg.spacing(p).sell_step)
+        for grp in groups:
+            for o in grp:
+                o.price = p
+                o.gen += 1                                 # a new exchange order id for the new price
+                if o.level > -10**6:
+                    o.level = self.idx(self.level_at_or_below(o.cost))
+            p = self.rnd(p + self.cfg.spacing(p).sell_step)
+        return len(opens)
+
+    def retire_extra(self, pos_lots: int) -> int:
+        """Delta holds fewer lots than the record (sold by hand): the highest sells go, at once."""
+        d = self.held() - pos_lots
+        if d <= 0:
+            return 0
+        for o in sorted(self._open(), key=lambda o: (-o.price, o.base))[:d]:
+            o.done = True
+        return d
+
     def rnd(self, x: float) -> float:
         t = self.cfg.tick
         return round(round(x / t) * t, 8)

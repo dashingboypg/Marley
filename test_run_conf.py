@@ -1,3 +1,4 @@
+import os, json, tempfile
 import pytest
 from superbot_core import *
 from superbot_run import conf_from_secret, friendly_error, ROWS
@@ -171,8 +172,160 @@ def test_repair_checks_lots_before_touching_anything():
     assert ok["ok"] and ok["mine"] == [mine] and ok["others"] == 2 and len(ok["sells"]) == 2
     more = assess(eng.L, (3, 14.0), [], "sb-SNXXBUSD-")                        # bought by hand: allowed, they get sells
     assert more["ok"] and more["extra"] == 1 and ok["extra"] == 0
-    fewer = assess(eng.L, (1, 14.0), [], "sb-SNXXBUSD-")                       # sold by hand: refused, nothing changed
-    assert not fewer["ok"] and "sold outside" in fewer["why"]
+    fewer = assess(eng.L, (1, 14.0), [], "sb-SNXXBUSD-")                       # sold by hand: allowed, the highest sell goes
+    assert fewer["ok"] and fewer["gone"] == 1 and fewer["extra"] == 0
     assert "could not read" in assess(eng.L, None, [], "sb-SNXXBUSD-")["why"]
     eng.L.obls.clear()
     assert "no lots" in assess(eng.L, (0, 0.0), [], "sb-SNXXBUSD-")["why"]
+
+
+def _eng(step=0.5, cstep=0.5, price=14.6, **kw):
+    from superbot_core import Engine, InstrumentConfig, SpacingRule
+    from test_superbot import SimExchange
+    cfg = InstrumentConfig(symbol="SNXXBUSD", tick=0.01, contract_size=1, rules=[SpacingRule(0, 1e9, step, cstep)],
+                           order_qty=1, start_lots=0, total_capital=1e12, max_deploy_frac=1.0, leverage=1, max_pending=50,
+                           max_inventory=10, sync_position=True, auto_split=True, live_buys=10**6, max_live_sells=10**6, **kw)
+    return Engine(cfg, SimExchange(price), anchor=price), cfg
+
+
+def test_a_restart_keeps_the_saved_sell_prices_and_a_step_change_lays_the_sells_again():
+    from superbot_core import SpacingRule, Ledger, Engine
+    e, cfg = _eng()
+    e.adopt_extra(3, 14.6, 14.0)
+    before = sorted(o.price for o in e._open())
+    assert e.check_step(13.8) == 0                                   # same step: nothing moves, even with the price far below
+    assert sorted(o.price for o in e._open()) == before
+    e2 = Engine(cfg, e.ex, anchor=13.0, ledger=Ledger.from_json(e.L.to_json()))   # a restart: the saved anchor and sig win
+    assert e2.anchor == e.anchor and e2.check_step(13.8) == 0 and sorted(o.price for o in e2._open()) == before
+    cfg.rules = [SpacingRule(0, 1e9, 0.5, 0.2)]                      # Counter Step 0.5 -> 0.2
+    assert e2.check_step(13.8) == 3
+    after = sorted(o.price for o in e2._open())
+    assert after[0] == before[0] and all(abs((b - a) - 0.2) < 1e-6 for a, b in zip(after, after[1:]))
+    assert e2.check_step(13.8) == 0                                  # done once
+
+
+def test_a_step_change_never_puts_a_sell_at_or_below_the_price():
+    e, cfg = _eng()
+    e.adopt_extra(2, 14.6, 14.0)
+    lowest = min(o.price for o in e._open())
+    from superbot_core import SpacingRule
+    cfg.rules = [SpacingRule(0, 1e9, 0.5, 0.25)]
+    e.check_step(lowest + 1.0)                                       # price has risen past the old lowest sell
+    assert min(o.price for o in e._open()) > lowest + 1.0
+
+
+def test_lots_sold_by_hand_drop_the_highest_sells_at_once():
+    e, _ = _eng()
+    e.adopt_extra(3, 14.6, 14.0)
+    hi = max(o.price for o in e._open())
+    assert e.retire_extra(2) == 1 and e.held() == 2 and hi not in {o.price for o in e._open()}
+    assert e.retire_extra(5) == 0
+
+
+def test_order_size_and_max_position_do_not_touch_the_levels_already_placed():
+    e, cfg = _eng()
+    e.adopt_extra(3, 14.6, 14.0)
+    before = sorted((o.base, o.price) for o in e._open())
+    cfg.order_qty, cfg.max_inventory = 5, 1                           # smaller Max Position than the lots held
+    e.tick(14.6)
+    assert sorted((o.base, o.price) for o in e._open()) == before
+    sells = {o.price for c, o in e.ex.open_orders().items() if o.side == "S"}
+    assert sells == {p for _, p in before}
+
+
+def test_an_old_record_without_a_step_note_takes_todays_step_as_its_baseline():
+    from superbot_core import Ledger, Engine
+    import json
+    e, cfg = _eng()
+    e.adopt_extra(2, 14.6, 14.0)
+    d = json.loads(e.L.to_json()); d.pop("sig")
+    e2 = Engine(cfg, e.ex, anchor=14.6, ledger=Ledger.from_json(json.dumps(d)))
+    assert e2.L.sig == [[0.0, 1e9, 0.5, 0.5]] and e2.check_step(14.6) == 0
+
+
+class _FakeDx:
+    """What Runner._build needs from the Delta adapter, on top of the simulator."""
+    pos = (3, 14.0)
+    def __init__(self, client, sym, *a, **k):
+        from superbot_core import SimExchange
+        self.sim = _FakeDx.sim
+        self.tick, self.contract_value, self.product_id = 0.01, 1.0, 1
+    def __getattr__(self, n):
+        return getattr(self.sim, n)
+    def position(self): return _FakeDx.pos
+    def price(self): return self.sim.price
+
+
+def _runner(tmp, monkeypatch, price=13.8):
+    import superbot_run as sr
+    from superbot_core import SimExchange
+    _FakeDx.sim = SimExchange(price)
+    monkeypatch.setattr(sr, "DeltaExchange", _FakeDx)
+    ic = {"armed": True, "autostart": False, "rules": [{"price_min": 0, "price_max": 1e9, "buy_step": 0.5, "sell_step": 0.5}],
+          "sync_position": True, "max_inventory": 10, "order_qty": 1, "anchor": 14.6}
+    return sr, ic
+
+
+def _saved_ledger(tmp, sym="SNXXBUSD"):
+    e, cfg = _eng()
+    e.adopt_extra(3, 14.6, 14.0)
+    open(os.path.join(tmp, f"{sym}.ledger.json"), "w").write(e.L.to_json())
+    open(os.path.join(tmp, f"{sym}.meta.json"), "w").write(json.dumps({"since_us": 1, "anchor": 14.6}))
+    return sorted(o.price for o in e._open())
+
+
+def test_plain_restart_keeps_the_saved_prices_even_when_the_price_has_fallen(monkeypatch):
+    tmp = tempfile.mkdtemp()
+    sr, ic = _runner(tmp, monkeypatch)
+    want = _saved_ledger(tmp)
+    r = sr.Runner({"instruments": {}, "secret_id": "b"}, None, state_dir=tmp)
+    u = r._build("SNXXBUSD", ic)
+    assert sorted(o.price for o in u["eng"]._open()) == want and want[0] > 14.6       # sells untouched, far above today's 13.8
+    assert u["eng"].anchor == 14.6
+
+
+def test_fresh_grid_is_the_only_start_that_moves_the_grid(monkeypatch):
+    tmp = tempfile.mkdtemp()
+    sr, ic = _runner(tmp, monkeypatch)
+    _saved_ledger(tmp)
+    open(os.path.join(tmp, "SNXXBUSD.fresh_grid"), "w").write("fresh")
+    r = sr.Runner({"instruments": {}, "secret_id": "b"}, None, state_dir=tmp)
+    u = r._build("SNXXBUSD", ic)
+    assert min(o.price for o in u["eng"]._open()) < 14.6 and u["eng"].anchor == 13.8
+    assert not os.path.exists(os.path.join(tmp, "SNXXBUSD.fresh_grid"))                # used once
+
+
+def test_lots_bought_and_sold_by_hand_are_settled_at_start(monkeypatch):
+    tmp = tempfile.mkdtemp()
+    sr, ic = _runner(tmp, monkeypatch)
+    want = _saved_ledger(tmp)
+    _FakeDx.pos = (4, 14.0)
+    u = sr.Runner({"instruments": {}, "secret_id": "b"}, None, state_dir=tmp)._build("SNXXBUSD", ic)
+    got = sorted(o.price for o in u["eng"]._open())
+    assert u["eng"].held() == 4 and set(want) <= set(got) and got[0] == 14.6      # the hand-bought lot: nearest sell minus a step
+    _FakeDx.pos = (2, 14.0)
+    u = sr.Runner({"instruments": {}, "secret_id": "b"}, None, state_dir=tmp)._build("SNXXBUSD", ic)
+    assert u["eng"].held() == 2 and sorted(o.price for o in u["eng"]._open()) == want[:2]
+    _FakeDx.pos = (3, 14.0)
+
+
+def test_a_damaged_record_stops_the_bot_instead_of_laying_a_new_grid(monkeypatch):
+    tmp = tempfile.mkdtemp()
+    sr, ic = _runner(tmp, monkeypatch)
+    _saved_ledger(tmp)
+    open(os.path.join(tmp, "SNXXBUSD.ledger.json"), "w").write('{"obls": {"a": ')      # cut off in the middle
+    with pytest.raises(SystemExit) as e:
+        sr.Runner({"instruments": {}, "secret_id": "b"}, None, state_dir=tmp)._build("SNXXBUSD", ic)
+    assert "damaged" in str(e.value) and len(_FakeDx.sim.orders) == 0
+
+
+def test_the_record_is_written_whole_or_not_at_all(monkeypatch):
+    tmp = tempfile.mkdtemp()
+    sr, ic = _runner(tmp, monkeypatch)
+    _saved_ledger(tmp)
+    r = sr.Runner({"instruments": {}, "secret_id": "b"}, None, state_dir=tmp)
+    u = r._build("SNXXBUSD", ic)
+    r._save("SNXXBUSD", u)
+    assert not [f for f in os.listdir(tmp) if f.endswith(".tmp")]
+    from superbot_core import Ledger
+    assert Ledger.from_json(open(os.path.join(tmp, "SNXXBUSD.ledger.json")).read()).anchor == 14.6

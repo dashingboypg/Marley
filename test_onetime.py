@@ -119,3 +119,36 @@ def test_other_users_bot_and_cancel():
     assert c.post("/api/onetime/BhavuSox/cancel", headers=h).get_json()["cancelled"] == 1 and f.cancelled == 1
     s = c.get("/api/onetime/BhavuSox", headers=h).get_json()
     assert s["round"] == 0.2 and s["mine"] == f.mine and s["blocked"] is False
+
+
+def test_a_second_bot_on_the_same_account_and_instrument_cannot_start_or_restart():
+    c, sec, calls = t.setup(tmp_bots=("BhavuSox", "Twin"), active=lambda n: n == "BhavuSox")
+    sec.d["Twin"] = dict(sec.d["BhavuSox"])
+    _, h = t.login(c)
+    for act in ("start", "restart", "repair", "fresh"):
+        r = c.post(f"/api/bots/Twin/{act}", headers=h, json={})
+        assert r.status_code == 409 and "same Delta account" in r.get_json()["error"], act
+    assert calls == []
+    assert c.post("/api/bots/BhavuSox/restart", headers=h, json={}).status_code == 200      # itself is not its own twin
+
+
+def test_fresh_grid_is_an_action_and_only_one_command_runs_per_bot():
+    c, _, calls = t.setup()
+    _, h = t.login(c)
+    assert c.post("/api/bots/BhavuSox/fresh", headers=h, json={}).status_code == 200 and calls[-1][0] == "fresh"
+    c2, _, calls2 = t.setup()
+    _, h2 = t.login(c2)
+    import threading
+    started, release = threading.Event(), threading.Event()
+    def slow(cmd, name, extra=None):
+        started.set(); release.wait(5); return 0, "ok"
+    app = m.create_app(secrets_client=t.FakeSecrets(), bot_runner=slow, active=lambda n: False, price=lambda s: 1.0,
+                       sign_key="test-key", contract=lambda s: 0.1)
+    cc = app.test_client()
+    hh = t.login(cc)[1]
+    out = {}
+    th = threading.Thread(target=lambda: out.update(first=cc.post("/api/bots/BhavuSox/restart", headers=hh, json={}).status_code))
+    th.start(); started.wait(5)
+    assert cc.post("/api/bots/BhavuSox/restart", headers=hh, json={}).status_code == 409         # the second tap
+    release.set(); th.join()
+    assert out["first"] == 200

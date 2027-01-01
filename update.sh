@@ -16,4 +16,4 @@ if systemctl list-unit-files 2>/dev/null | grep -q '^marley-api'; then sudo syst
 echo
 cat VERSION
 echo "When your bots run fine on the new layout, remove the duplicate secrets:  venv/bin/python migrate_settings.py --cleanup"
-echo "Bots keep running the OLD code until restarted:  bot restart NAME   (cancels its orders and lays the grid again)"
+echo "Bots keep running the OLD code until restarted:  bot restart NAME   (keeps the grid: its orders are laid again at the saved prices; bot fresh NAME = a NEW grid at today's price)"

@@ -165,8 +165,8 @@ export default function Bot({ names, selected, setSelected, row, act, busy, refr
           h(Btn, { title: 'Restart', kind: 'ghost', onPress: () => act(name, 'restart').then(load), disabled: !!busy[name] || setupNeeded.length > 0, style: { flex: 1 } })),
         running || st ? h(View, null,
           h(Gap, { n: 8 }),
-          h(Btn, { title: 'Repair grid (keeps the saved prices)', kind: 'ghost', onPress: () => act(name, 'repair').then(load), disabled: !!busy[name] || setupNeeded.length > 0 }),
-          h(T, { color: C.dim, size: 12, style: { marginTop: 6 } }, 'Restart lays a NEW grid at today\'s price. Repair only re-places the bot\'s own orders at the prices it already saved.')) : null),
+          h(Btn, { title: 'Start fresh grid (at today\'s price)', kind: 'ghost', onPress: () => act(name, 'fresh').then(load), disabled: !!busy[name] || setupNeeded.length > 0 }),
+          h(T, { color: C.dim, size: 12, style: { marginTop: 6 } }, 'Restart keeps your grid: it only re-places the bot\'s own orders at the prices it already saved. Only \'Start fresh grid\' moves the grid to today\'s price.')) : null),
 
       st && (nowTotal !== null || outTotal !== null) ? h(Card, null,
         h(Label, null, 'Where you stand'),
