@@ -519,7 +519,12 @@ def purge_old_candle_files(folder: Optional[str] = None) -> int:
 def real_account_view(api_key: str, api_secret: str) -> dict:
     """Money on the Delta account (read only): the asset with the largest balance, with free margin."""
     from delta_adapter import DeltaClient
-    rows = DeltaClient(api_key, api_secret, PROD).request("GET", "/v2/wallet/balances").get("result") or []
+    resp = DeltaClient(api_key, api_secret, PROD).request("GET", "/v2/wallet/balances")
+    rows = resp.get("result") or []
+    try:
+        equity = float((resp.get("meta") or {}).get("net_equity"))      # Delta's own total account value (wallet + open P&L)
+    except (TypeError, ValueError):
+        equity = None
     best = None
     for r in rows:
         try:
@@ -529,13 +534,14 @@ def real_account_view(api_key: str, api_secret: str) -> dict:
         if best is None or bal > best[0]:
             best = (bal, r)
     if best is None:
-        return {"asset": "", "balance": 0.0, "available": 0.0}
+        return {"asset": "", "balance": 0.0, "available": 0.0, "equity": equity}
     bal, r = best
     try:
         avail = float(r.get("available_balance"))
     except (TypeError, ValueError):
         avail = bal
-    return {"asset": str(r.get("asset_symbol") or r.get("symbol") or ""), "balance": round(bal, 4), "available": round(avail, 4)}
+    return {"asset": str(r.get("asset_symbol") or r.get("symbol") or ""), "balance": round(bal, 4), "available": round(avail, 4),
+            "equity": None if equity is None else round(equity, 4)}
 
 
 def projected_need(held: int, entry: float, price: float, step: float, max_position: int, floor: float,
@@ -1217,7 +1223,7 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
                 continue
             try:
                 av = account_view(key, secret)
-                row.update({"balance": av["balance"], "available": av["available"], "asset": av.get("asset")})
+                row.update({"balance": av["balance"], "available": av["available"], "asset": av.get("asset"), "equity": av.get("equity")})
             except Exception:
                 row["error"] = "Could not read the balance from Delta."
             for n, d0 in running:
@@ -1267,7 +1273,10 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
         upls = [b["upl"] for b in bots.values() if b.get("upl") is not None]
         out = {"accounts": accounts, "bots": bots, "low": [a for a in accounts if a["short"]],
                "totals": {"balance": round(sum(a["balance"] for a in accounts if a["balance"] is not None), 2),
-                          "equity": round(sum(a["balance"] for a in accounts if a["balance"] is not None) + (sum(upls) if upls else 0.0), 2),
+                          "equity": (round(sum(a["equity"] for a in accounts), 2)          # Delta's own figure when it gives one
+                                     if accounts and all(a.get("equity") is not None for a in accounts) else
+                                     round(sum(a["balance"] for a in accounts if a["balance"] is not None) + (sum(upls) if upls else 0.0), 2)),
+                          "equity_from": "delta" if accounts and all(a.get("equity") is not None for a in accounts) else "estimate",
                           "upl": round(sum(upls), 2) if upls else None,
                           "positions": sum(1 for b in bots.values() if b.get("lots")),
                           "orders": sum(b.get("orders", 0) for b in bots.values())}}

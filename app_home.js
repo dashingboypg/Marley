@@ -85,7 +85,7 @@ export default function Home({ bots, error, loading, onRefresh, onOpen, act, bus
     h(Card, null,
       h(Label, null, 'Account value'),
       h(Big, { style: { fontSize: 34, marginTop: 2 } }, t ? money(t.equity !== undefined ? t.equity : t.balance) : '-'),
-      t && t.equity !== undefined ? h(T, { color: C.dim, size: 12 }, 'Wallet ' + money(t.balance) + ' + open P&L') : null,
+      t && t.equity !== undefined ? h(T, { color: C.dim, size: 12 }, t.equity_from === 'delta' ? 'Delta net equity. Wallet ' + money(t.balance) : 'Wallet ' + money(t.balance) + ' + open P&L (estimate)') : null,
       h(Gap, { n: 12 }),
       h(Row, { style: { justifyContent: 'space-between' } },
         h(View, null, h(Label, null, 'Open P&L'), h(T, { bold: true, size: 18, color: pnlColor(t ? t.upl : null) }, t && t.upl !== null ? signed(t.upl) : '-')),

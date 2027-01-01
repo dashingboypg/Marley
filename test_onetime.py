@@ -182,3 +182,16 @@ def test_any_instrument_can_be_used_and_the_running_block_follows_the_instrument
     assert out["placed"] == 8 and f.placed[0][0] == "ETHUSD"
     assert c.post("/api/onetime/BhavuSox/preview", headers=h, json={**BODY, "symbol": "NOPE"}).status_code == 400
     assert c.get("/api/onetime/BhavuSox?symbol=ETHUSD", headers=h).get_json()["symbol"] == "ETHUSD"
+
+
+def test_account_value_is_deltas_own_net_equity_when_it_gives_one():
+    m.save_users({"bhavu": {"pw": m.hash_pw("correct horse battery"), "bots": ["BhavuSox"], "tv": 0}})
+    def home(av):
+        app = m.create_app(secrets_client=t.FakeSecrets(), sign_key="test-key", active=lambda n: False, price=lambda s: 10.0,
+                           account_view=lambda k, s: av, delta_view=lambda k, s, sym: {"lots": 2, "entry": 10.0, "buys": [], "sells": [], "upl": -1.0, "mark": 9.5})
+        c = app.test_client()
+        return c.get("/api/home", headers=t.login(c)[1]).get_json()["totals"]
+    d = home({"asset": "USD", "balance": 500.0, "available": 400.0, "equity": 512.34})
+    assert d["equity"] == 512.34 and d["equity_from"] == "delta" and d["balance"] == 500.0
+    e = home({"asset": "USD", "balance": 500.0, "available": 400.0, "equity": None})
+    assert e["equity"] == 499.0 and e["equity_from"] == "estimate"
