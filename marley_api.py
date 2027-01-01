@@ -1267,6 +1267,7 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
         upls = [b["upl"] for b in bots.values() if b.get("upl") is not None]
         out = {"accounts": accounts, "bots": bots, "low": [a for a in accounts if a["short"]],
                "totals": {"balance": round(sum(a["balance"] for a in accounts if a["balance"] is not None), 2),
+                          "equity": round(sum(a["balance"] for a in accounts if a["balance"] is not None) + (sum(upls) if upls else 0.0), 2),
                           "upl": round(sum(upls), 2) if upls else None,
                           "positions": sum(1 for b in bots.values() if b.get("lots")),
                           "orders": sum(b.get("orders", 0) for b in bots.values())}}

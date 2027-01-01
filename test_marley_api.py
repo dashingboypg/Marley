@@ -661,7 +661,7 @@ def test_home_numbers_come_from_delta():
     _, h = login(c)
     j = c.get("/api/home", headers=h).get_json()
     assert j["bots"]["BhavuSox"] == {"lots": 92, "entry": 38.308, "upl": -5.91, "orders": 5}
-    assert j["totals"] == {"balance": 500.0, "upl": -5.91, "positions": 1, "orders": 5}
+    assert j["totals"] == {"balance": 500.0, "equity": 494.09, "upl": -5.91, "positions": 1, "orders": 5}
     assert len(j["accounts"]) == 1 and j["accounts"][0]["bots"] == ["BhavuSox"]       # stopped bots still show their Delta position
 
 
