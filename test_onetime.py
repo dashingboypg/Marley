@@ -5,10 +5,10 @@ import test_marley_api as t
 m = t.m
 
 
-def plan(buy=None, sell=None, rnd=0.2, price=10.0, tick=0.001, position=0, open_sell=0, open_orders=0, free=1000.0, cap=90, lev=10.0):
+def plan(buy=None, sell=None, rnd=0.2, price=10.0, tick=0.001, position=0, open_sell=0, open_orders=0, free=1000.0, cap=90, lev=10.0, entry=None):
     return ot.build_plan(buy and ot.parse_side(buy, "buy"), sell and ot.parse_side(sell, "sell"), rnd, price=price, tick=tick,
                          contract=1.0, leverage=lev, position=position, open_sell_lots=open_sell, open_orders=open_orders,
-                         free_margin=free, cap=cap)
+                         free_margin=free, cap=cap, entry=entry)
 
 
 def test_prices_round_to_point_two_and_never_repeat():
@@ -77,7 +77,8 @@ def onetime_app(fake, running=False):
     m.save_users({"bhavu": {"pw": m.hash_pw("correct horse battery"), "bots": ["BhavuSox"], "tv": 0},
                   "me": {"pw": m.hash_pw("another long password"), "bots": ["SKSNXX"], "tv": 0}})
     app = m.create_app(secrets_client=t.FakeSecrets(), sign_key="test-key", active=lambda n: running, price=lambda s: 10.0,
-                       account_view=lambda k, s: {"asset": "USD", "balance": 500.0, "available": 420.0}, onetime=fake)
+                       account_view=lambda k, s: {"asset": "USD", "balance": 500.0, "available": 420.0}, onetime=fake,
+                       symbol_ok=lambda s: s in {"ETHUSD", "SNXXBUSD"})
     c = app.test_client()
     return c, t.login(c)[1]
 
@@ -152,3 +153,32 @@ def test_fresh_grid_is_an_action_and_only_one_command_runs_per_bot():
     assert cc.post("/api/bots/BhavuSox/restart", headers=hh, json={}).status_code == 409         # the second tap
     release.set(); th.join()
     assert out["first"] == 200
+
+
+def test_risk_numbers_match_the_sums_and_include_lots_already_held():
+    # 30 buys 13.8 -> 8.0 step 0.2, 1 lot each, lot size 1, 20x: loss = 0.2*(0+..+29) = 87
+    p = plan(buy={"top": 13.8, "bottom": 8.0, "step": 0.2, "lots": 1}, price=13.82, lev=20.0, free=137.45)
+    r = p["risk"]
+    assert r["bottom"] == 8.0 and r["lots"] == 30 and r["loss"] == 87.0
+    assert abs(r["keep"] - (87 + 30 * 8.0 / 20) * 1.1) < 0.02 and not r["short"] and r["shortfall"] == 0
+    held = plan(buy={"top": 13.8, "bottom": 8.0, "step": 0.2, "lots": 1}, price=13.82, lev=20.0, free=137.45, position=12, entry=14.0)
+    assert abs(held["risk"]["loss"] - (87 + 12 * 6.0)) < 0.01 and held["risk"]["lots"] == 42
+
+
+def test_a_free_margin_below_keep_at_least_warns_but_still_allows_placing():
+    p = plan(buy={"top": 13.8, "bottom": 8.0, "step": 0.2, "lots": 1}, price=13.82, lev=20.0, free=50.0)
+    assert p["ok"] and p["risk"]["short"] and p["risk"]["shortfall"] > 0 and any("liquidate" in n for n in p["notes"])
+    assert plan(sell={"from": 10.2, "to": 11.0, "step": 0.2, "lots": 1}, position=10)["risk"]["keep"] == 0.0
+
+
+def test_any_instrument_can_be_used_and_the_running_block_follows_the_instrument():
+    f = FakeDelta()
+    c, h = onetime_app(f, running=True)                                  # a bot runs, on BhavuSox's own instrument
+    own = c.post("/api/onetime/BhavuSox/preview", headers=h, json=BODY).get_json()
+    assert not own["ok"]
+    other = c.post("/api/onetime/BhavuSox/preview", headers=h, json={**BODY, "symbol": "ETHUSD", "leverage": "5"}).get_json()
+    assert other["symbol"] == "ETHUSD" and other["ok"] is True          # nothing runs on ETHUSD
+    out = c.post("/api/onetime/BhavuSox/place", headers=h, json={**BODY, "symbol": "ETHUSD", "confirm": True}).get_json()
+    assert out["placed"] == 8 and f.placed[0][0] == "ETHUSD"
+    assert c.post("/api/onetime/BhavuSox/preview", headers=h, json={**BODY, "symbol": "NOPE"}).status_code == 400
+    assert c.get("/api/onetime/BhavuSox?symbol=ETHUSD", headers=h).get_json()["symbol"] == "ETHUSD"

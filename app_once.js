@@ -3,6 +3,7 @@ import { ScrollView, Alert, View } from 'react-native';
 import { C, PAD } from './theme';
 import { h, Card, Row, Label, T, Btn, Chip, Field, Msg, Gap, Spin } from './ui';
 import { api } from './api';
+import InstrumentPicker from './picker';
 import { money, px } from './logic';
 
 const BLANK = { a: '', b: '', step: '', lots: '1' };
@@ -15,6 +16,8 @@ export default function Once({ names }) {
   const [buy, setBuy] = useState(BLANK);
   const [sell, setSell] = useState(BLANK);
   const [round, setRound] = useState('0.2');
+  const [sym, setSym] = useState('');                       // blank = the bot's own instrument
+  const [lev, setLev] = useState('');
   const [pv, setPv] = useState(null);                         // preview of the orders, nothing sent yet
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
@@ -22,11 +25,12 @@ export default function Once({ names }) {
 
   const load = useCallback(async () => {
     if (!name) return;
-    try { const j = await api.onceState(name); setSt(j); setErr(''); } catch (e) { setSt(null); setErr(e.message); }
-  }, [name]);
+    try { const j = await api.onceState(name, sym, lev); setSt(j); setErr(''); } catch (e) { setSt(null); setErr(e.message); }
+  }, [name, sym, lev]);
   useEffect(() => { setPv(null); setOk(''); load(); }, [load]);
+  useEffect(() => { setSym(''); setLev(''); }, [name]);
 
-  const body = () => ({ buy: side('buy', buy), sell: side('sell', sell), round });
+  const body = () => ({ buy: side('buy', buy), sell: side('sell', sell), round, symbol: sym, leverage: lev });
   const edit = (set, k) => (v) => { set((o) => ({ ...o, [k]: v })); setPv(null); setOk(''); };
 
   const preview = async () => {
@@ -51,7 +55,7 @@ export default function Once({ names }) {
       { text: 'No' },
       { text: 'Cancel them', style: 'destructive', onPress: async () => {
         setBusy(true); setErr('');
-        try { const r = await api.onceCancel(name); setOk(`${r.cancelled} cancelled` + (r.failed ? `, ${r.failed} could not be.` : '.')); await load(); }
+        try { const r = await api.onceCancel(name, { symbol: sym }); setOk(`${r.cancelled} cancelled` + (r.failed ? `, ${r.failed} could not be.` : '.')); await load(); }
         catch (e) { setErr(e.message); } finally { setBusy(false); }
       } }]);
   };
@@ -77,6 +81,9 @@ export default function Once({ names }) {
       h(T, { bold: true }, st.symbol + '  ' + px(st.price)),
       h(T, { color: C.dim, size: 13 }, `Holding ${st.position == null ? '?' : st.position} lots, ${st.open_sell_lots} already on sale. Free margin ${st.free_margin == null ? '?' : money(st.free_margin)}.`),
       st.blocked ? h(Msg, null, 'A bot is running on this instrument. Stop it first, then come back.') : null) : null,
+    st ? h(View, { style: { marginBottom: 12 } },
+      h(InstrumentPicker, { label: 'Instrument', value: sym || st.symbol, onChange: (v) => { setSym(v); setPv(null); setOk(''); }, mine: [st.symbol] }),
+      sym && sym !== st.symbol ? h(Field, { label: 'Leverage (for the margin numbers)', value: lev, onChangeText: (v) => { setLev(v); setPv(null); }, keyboard: 'decimal-pad' }) : null) : null,
     ladder('Buy ladder', 'buy', buy, setBuy),
     ladder('Sell ladder', 'sell', sell, setSell),
     h(Field, { label: 'Round prices to', value: round, onChangeText: (v) => { setRound(v); setPv(null); }, keyboard: 'decimal-pad' }),
@@ -84,6 +91,13 @@ export default function Once({ names }) {
     pv ? h(Card, { style: { marginTop: 12 } },
       h(T, { bold: true }, `${pv.orders} orders (${pv.buy_lots} lots buy, ${pv.sell_lots} lots sell)`),
       h(T, { color: C.dim, size: 13 }, `Prices rounded to ${pv.unit}. Buys need about ${money(pv.margin)} margin.`),
+      pv.risk && pv.risk.bottom !== null ? h(View, { style: { marginTop: 8 } },
+        h(Label, null, 'If the price falls to ' + px(pv.risk.bottom) + ' with every buy filled'),
+        h(Row, { style: { justifyContent: 'space-between' } }, h(T, { size: 13 }, 'Paper loss at Bottom' + (pv.risk.lots > pv.buy_lots ? ' (with your lots)' : '')), h(T, { size: 13, bold: true }, money(pv.risk.loss))),
+        h(Row, { style: { justifyContent: 'space-between' } }, h(T, { size: 13 }, 'Keep at least (loss + margin + 10%)'), h(T, { size: 13, bold: true }, money(pv.risk.keep))),
+        h(Row, { style: { justifyContent: 'space-between' } }, h(T, { size: 13 }, 'Free margin now'),
+          h(T, { size: 13, bold: true, color: pv.risk.free == null ? C.dim : pv.risk.short ? C.red : C.green }, pv.risk.free == null ? '?' : money(pv.risk.free))),
+        pv.risk.short ? h(T, { size: 12, color: C.red }, 'Short by ' + money(pv.risk.shortfall) + ' to ride down to the bottom.') : null) : null,
       (pv.notes || []).map((n, i) => h(T, { key: 'n' + i, color: C.dim, size: 12, style: { marginTop: 4 } }, n)),
       (pv.errors || []).map((n, i) => h(Msg, { key: 'e' + i, kind: 'error' }, n)),
       pv.buys.length ? h(View, { style: { marginTop: 8 } }, h(Label, null, 'Buys'), h(T, { size: 13 }, pv.buys.map(([p, q]) => px(p) + (q > 1 ? ' x' + q : '')).join('   '))) : null,

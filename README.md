@@ -85,4 +85,6 @@ Home -> Once. Puts a buy ladder (Top down to Bottom) and/or a sell ladder (From 
 - Sells are reduce-only: they can only close lots you already hold, so no short selling.
 - If margin is short, the order limit is passed or the sells exceed your lots, nothing is placed and the shortfall is shown.
 - Refused while a bot is running on the same account and instrument (a bot restart would cancel these orders).
+- The preview also shows the paper loss if the price fell to the lowest buy (with your lots already held), the money to keep at least (loss + margin on those lots + 10%) and your free margin against it. A short free margin warns but does not block.
+- Any Delta instrument can be used on the chosen account (instrument picker; Leverage box for the margin numbers). The "bot is running" block applies only to the instrument chosen.
 - The orders are tagged `so-`. The bots never touch them; "Cancel these orders" cancels exactly these.

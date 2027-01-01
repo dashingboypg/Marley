@@ -15,6 +15,8 @@ from __future__ import annotations
 import math, time
 from typing import Dict, List, Optional
 
+from formulas import keep_at_least
+
 TAG = "so-"                       # client order id prefix of one-time orders (bots use "sb-")
 MAX_LOTS_PER_LEVEL = 10000
 HARD_MAX_ORDERS = 200
@@ -77,7 +79,7 @@ def parse_side(d, kind: str) -> Optional[dict]:
 
 def build_plan(buy: Optional[dict], sell: Optional[dict], rounding: float, *, price: float, tick: float, contract: float,
                leverage: float, position: int, open_sell_lots: int, open_orders: int, free_margin: Optional[float],
-               cap: int) -> dict:
+               cap: int, entry: Optional[float] = None) -> dict:
     """The orders a ladder would place and whether they may be placed at all. `errors` empty means it is safe to place."""
     unit = unit_for(rounding, tick)
     errors: List[str] = []
@@ -115,8 +117,30 @@ def build_plan(buy: Optional[dict], sell: Optional[dict], rounding: float, *, pr
         errors.append(f"The buys need about ${margin:,.2f} of margin and ${free_margin:,.2f} is free: ${margin - free_margin:,.2f} short.")
     if buys and free_margin is None:
         notes.append("Could not read your free margin from Delta, so it is not checked.")
-    return {"buys": buys, "sells": sells, "orders": n, "unit": unit, "margin": margin, "free_margin": free_margin,
+    risk = risk_numbers(buys, position, entry, contract, leverage, free_margin)
+    if risk["short"] and not errors:
+        notes.append(f"Free margin ${free_margin:,.2f} is below the ${risk['keep']:,.2f} to keep: the orders can be placed, but a fall to {risk['bottom']:g} could liquidate you.")
+    return {"buys": buys, "sells": sells, "orders": n, "unit": unit, "margin": margin, "free_margin": free_margin, "risk": risk,
             "buy_lots": sum(q for _, q in buys), "sell_lots": sell_lots, "errors": errors, "notes": notes, "ok": not errors}
+
+
+def risk_numbers(buys, position: int, entry: Optional[float], contract: float, leverage: float, free_margin: Optional[float]) -> dict:
+    """If the price falls to the lowest buy and every buy has filled: the loss on all lots held then (the new ones and the ones
+    you already hold), and the money to keep so the account rides down to there (loss + margin on those lots + 10%).
+    Sells are ignored on purpose: the worst case is that none of them fills."""
+    if not buys:
+        return {"bottom": None, "loss": 0.0, "keep": 0.0, "lots": 0, "free": free_margin, "short": False, "shortfall": 0.0}
+    bottom = min(p for p, _ in buys)
+    new_lots = sum(q for _, q in buys)
+    loss = contract * sum(q * (p - bottom) for p, q in buys)
+    held = max(0, position or 0)
+    if held and entry and entry > bottom:
+        loss += contract * held * (entry - bottom)
+    lots = new_lots + held
+    keep = keep_at_least(loss, contract * lots * bottom, leverage if leverage and leverage > 0 else 1.0)
+    short = free_margin is not None and free_margin < keep
+    return {"bottom": bottom, "loss": round(loss, 2), "keep": round(keep, 2), "lots": lots, "free": free_margin,
+            "short": short, "shortfall": round(keep - free_margin, 2) if short else 0.0}
 
 
 def batch_id() -> str:
@@ -151,7 +175,8 @@ class RealOneTime:
                              "lots": int(float(o.get("unfilled_size", o.get("size", 0)) or 0))})
         mine.sort(key=lambda r: (r["side"], -r["price"] if r["side"] == "buy" else r["price"]))
         return {"price": ex.price(), "tick": ex.tick, "contract": ex.contract_value, "position": None if pos is None else pos[0],
-                "open_sell_lots": sells, "open_orders": len(res), "mine": mine}
+                "open_sell_lots": sells, "open_orders": len(res), "mine": mine,
+                "entry": None if pos is None else pos[1]}
 
     def place(self, key: str, secret: str, symbol: str, buys: List[list], sells: List[list], batch: str) -> dict:
         """Place the orders one by one. Returns how many went through and which were refused (and why)."""

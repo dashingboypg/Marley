@@ -1440,19 +1440,29 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
     busy_bots = _Busy()
     ot = onetime if onetime is not None else RealOneTime()
 
-    def ot_context(name):
-        """The keys, instrument, leverage and order limit of the chosen bot, or an error response."""
+    def ot_context(name, body=None):
+        """The keys (and default instrument, leverage, order limit) of the chosen bot, or an error response.
+        The instrument and leverage can be overridden: any Delta instrument on that account may be used."""
         if not owned(name):
             return None, err("no such bot", 404)
+        body = body if isinstance(body, dict) else {}
         try:
             low = {k.lower(): v for k, v in sec().get(name).items()}
         except Exception as e:
             return None, err(f"cannot read settings: {type(e).__name__}", 502)
         sym, key, secret = str(low.get("symbol") or "").upper(), str(low.get("api_key") or ""), str(low.get("api_secret") or "")
-        if not (sym and key and secret):
-            return None, err("This bot has no instrument or keys yet. Finish its setup first.", 400)
+        if not (key and secret):
+            return None, err("This bot has no keys yet. Finish its setup first.", 400)
+        want = str(body.get("symbol") or "").strip().upper()
+        if want and want != sym:
+            if not re.match(r"^[A-Z0-9_.-]{2,30}$", want) or not symbol_ok(want):
+                return None, err(f"Delta has no instrument called {want}.", 400)
+            sym = want
+            low = {**low, "leverage": body.get("leverage") or 0}    # a different instrument: its own leverage (blank = 1x)
+        if not sym:
+            return None, err("Choose an instrument.", 400)
         try:
-            lev = float(low.get("leverage") or 0)
+            lev = float(body.get("leverage") or low.get("leverage") or 0)
         except (TypeError, ValueError):
             lev = 0.0
         try:
@@ -1473,8 +1483,8 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
                     return b if b in g.user.get("bots", []) else "another bot"
         return None
 
-    def ot_plan(ctx):
-        b = request.get_json(silent=True) or {}
+    def ot_plan(ctx, b=None):
+        b = b if b is not None else (request.get_json(silent=True) or {})
         try:
             buy, sell = parse_side(b.get("buy"), "buy"), parse_side(b.get("sell"), "sell")
             raw = str(b.get("round", "")).strip()
@@ -1494,7 +1504,7 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
             pass
         plan = build_plan(buy, sell, rounding, price=st["price"], tick=st["tick"], contract=st["contract"], leverage=ctx["leverage"],
                           position=st["position"] or 0, open_sell_lots=st["open_sell_lots"], open_orders=st["open_orders"],
-                          free_margin=free, cap=ctx["cap"])
+                          free_margin=free, cap=ctx["cap"], entry=st.get("entry"))
         if st["position"] is None and sell:
             plan["errors"].append("Could not read your position from Delta, so the sells cannot be checked.")
         blocker = ot_blocker(ctx["key"], ctx["symbol"])
@@ -1508,7 +1518,7 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
     @app.get("/api/onetime/<name>")
     @auth
     def onetime_state(name):
-        ctx, e = ot_context(name)
+        ctx, e = ot_context(name, {"symbol": request.args.get("symbol"), "leverage": request.args.get("leverage")})
         if e:
             return e
         try:
@@ -1522,26 +1532,28 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
             pass
         return jsonify({"name": name, "symbol": ctx["symbol"], "price": st["price"], "tick": st["tick"], "position": st["position"],
                         "open_sell_lots": st["open_sell_lots"], "mine": st["mine"], "free_margin": free, "leverage": ctx["leverage"],
-                        "cap": ctx["cap"], "round": DEFAULT_ROUND, "blocked": bool(ot_blocker(ctx["key"], ctx["symbol"]))})
+                        "cap": ctx["cap"], "entry": st.get("entry"), "round": DEFAULT_ROUND, "blocked": bool(ot_blocker(ctx["key"], ctx["symbol"]))})
 
     @app.post("/api/onetime/<name>/preview")
     @auth
     def onetime_preview(name):
-        ctx, e = ot_context(name)
+        b = request.get_json(silent=True) or {}
+        ctx, e = ot_context(name, b)
         if e:
             return e
-        res, e = ot_plan(ctx)
+        res, e = ot_plan(ctx, b)
         return e if e else jsonify(res[0])
 
     @app.post("/api/onetime/<name>/place")
     @auth
     def onetime_place(name):
-        ctx, e = ot_context(name)
+        b = request.get_json(silent=True) or {}
+        ctx, e = ot_context(name, b)
         if e:
             return e
-        if (request.get_json(silent=True) or {}).get("confirm") is not True:
+        if b.get("confirm") is not True:
             return err("Confirm first: the orders are placed only after you confirm the preview.")
-        res, e = ot_plan(ctx)                                  # counted again on fresh numbers: the price may have moved
+        res, e = ot_plan(ctx, b)                                  # counted again on fresh numbers: the price may have moved
         if e:
             return e
         plan = res[0]
@@ -1557,7 +1569,7 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
     @app.post("/api/onetime/<name>/cancel")
     @auth
     def onetime_cancel(name):
-        ctx, e = ot_context(name)
+        ctx, e = ot_context(name, request.get_json(silent=True) or {})
         if e:
             return e
         try:
