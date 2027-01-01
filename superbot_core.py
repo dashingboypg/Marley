@@ -201,7 +201,7 @@ class Engine:
             for o in grp:
                 o.price = p
                 o.gen += 1                                 # a new exchange order id for the new price
-                if o.level > -10**6:
+                if isinstance(o.level, int) and o.level > -10**6:   # market and profit lots carry no grid level
                     o.level = self.idx(self.level_at_or_below(o.cost))
             p = self.rnd(p + self.cfg.spacing(p).sell_step)
         return len(opens)

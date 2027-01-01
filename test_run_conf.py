@@ -329,3 +329,13 @@ def test_the_record_is_written_whole_or_not_at_all(monkeypatch):
     assert not [f for f in os.listdir(tmp) if f.endswith(".tmp")]
     from superbot_core import Ledger
     assert Ledger.from_json(open(os.path.join(tmp, "SNXXBUSD.ledger.json")).read()).anchor == 14.6
+
+
+def test_a_step_change_copes_with_lots_that_carry_no_grid_level():
+    from superbot_core import SpacingRule
+    e, cfg = _eng()
+    e.adopt_extra(2, 14.6, 14.0)
+    o = e._open()[0]
+    o.level = None                                              # a market-bought lot
+    cfg.rules = [SpacingRule(0, 1e9, 0.5, 0.25)]
+    assert e.check_step(13.8) == 2
