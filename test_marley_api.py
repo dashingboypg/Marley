@@ -805,3 +805,28 @@ def test_info_shows_the_default_the_bot_really_uses_for_empty_rows():
         sec.d["BhavuSox"].pop(k, None)
     s = c.get("/api/bots/BhavuSox/info", headers=h).get_json()["settings"]
     assert (s["Order_Range_Pct"], s["Max_Open_Orders"], s["Order_Size"]) == ("10", "90", "1")
+
+
+def test_moves_from_the_start_price_have_no_levels_above_it():
+    # first price 10, up to 20, then down to 5
+    cs = [(0, 10, 20, 10, 20), (180, 20, 20, 5, 5)]
+    whole = m.moves_report(cs, 1)
+    start = m.moves_report(cs, 1, from_start=True)
+    assert whole["top"] == 20 and whole["levels"] == 16 and not whole["from_start"]
+    assert start["top"] == 10 and start["bottom"] == 5 and start["levels"] == 6 and start["from_start"]
+    assert start["high"] == 20 and start["low"] == 5                          # the period's own high and low are still shown
+    assert start["max_lots"] <= 6 < whole["max_lots"]
+    assert start["peak_cost"] < whole["peak_cost"]
+    # the same Top/Bottom/step in Strategy's count gives the same numbers
+    r = m.range_cycles(cs, 10, 5, 1)
+    assert (r["cycles"], r["max_lots"], r["peak_cost"]) == (start["cycles"], start["max_lots"], start["peak_cost"])
+
+
+def test_moves_endpoint_accepts_start_price_mode():
+    cs = [(0, 10, 20, 10, 20), (180, 20, 20, 5, 5)]
+    c = m.create_app(secrets_client=FakeSecrets(), candle_fetcher=lambda s, r, a, b: cs, sign_key="test-key").test_client()
+    _, h = login(c)
+    r = c.get("/api/moves?symbol=SOXLBUSD&size=1&days=1&candle=3m&start=1", headers=h)
+    assert r.status_code == 200 and r.get_json()["from_start"] is True
+    r = c.get("/api/moves?symbol=SOXLBUSD&size=1&days=1&candle=3m", headers=h)
+    assert r.get_json()["from_start"] is False

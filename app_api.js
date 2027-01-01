@@ -56,8 +56,8 @@ export const api = {
   stop: (name) => call('POST', `/api/bots/${enc(name)}/stop`, { confirm: name }),
   stopKeep: (name) => call('POST', `/api/bots/${enc(name)}/stop-keep-orders`, { confirm: name }),
   saveSettings: (name, settings) => call('PUT', `/api/bots/${enc(name)}/settings`, { settings }),
-  moves: (symbol, size, days, candle, bottom, levels) =>
-    call('GET', `/api/moves?symbol=${enc(symbol)}&size=${enc(size)}&days=${enc(days)}&candle=${enc(candle)}${bottom ? `&bottom=${enc(bottom)}` : ''}${levels ? `&levels=${enc(levels)}` : ''}`, undefined, 240000),
+  moves: (symbol, size, days, candle, bottom, levels, start) =>
+    call('GET', `/api/moves?symbol=${enc(symbol)}&size=${enc(size)}&days=${enc(days)}&candle=${enc(candle)}${bottom ? `&bottom=${enc(bottom)}` : ''}${levels ? `&levels=${enc(levels)}` : ''}${start ? '&start=1' : ''}`, undefined, 240000),
   plan: (name, symbol, isNew) =>
     call('GET', `/api/bots/${enc(name)}/plan${symbol ? `?symbol=${enc(symbol)}${isNew ? '&new=1' : ''}` : ''}`),
   rangeCycles: (symbol, top, bottom, step, days) =>

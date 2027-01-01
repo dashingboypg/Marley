@@ -16,6 +16,7 @@ export default function Analyze({ symbols, names }) {
   const [size, setSize] = useState('1');
   const [days, setDays] = useState('7');
   const [candle, setCandle] = useState('3m');
+  const [fromStart, setFromStart] = useState(true);        // true: a bot started at the first price (no lots above it); false: the grid covers the whole high-to-low range
   const [bottom, setBottom] = useState('');
   const [mostLots, setMostLots] = useState('');
   const [lotSize, setLotSize] = useState('');
@@ -41,7 +42,7 @@ export default function Analyze({ symbols, names }) {
   }, [(names || []).join(','), (symbols || []).join(',')]);
 
   // the settings a result is counted with; if any changes afterwards the result is marked old
-  const stamp = () => ({ sym: symbol.trim().toUpperCase(), size: num(size), lots: Math.max(1, Math.round(num(orderSize, 1))), days, candle, bottom: num(bottom) || 0, most: num(mostLots) || 0 });
+  const stamp = () => ({ sym: symbol.trim().toUpperCase(), size: num(size), lots: Math.max(1, Math.round(num(orderSize, 1))), days, candle, start: fromStart, bottom: num(bottom) || 0, most: num(mostLots) || 0 });
 
   async function run() {
     const sym = symbol.trim().toUpperCase();
@@ -49,7 +50,7 @@ export default function Analyze({ symbols, names }) {
     if (!sym || !(sz > 0)) { setErr('Give a symbol and a move size above 0.'); return; }
     setBusy(true); setErr(''); setRep(null); setCmp(null);
     const p = stamp();
-    try { setRep({ ...(await api.moves(sym, sz, days, candle, num(bottom) > 0 ? num(bottom) : '', num(mostLots) > 0 ? Math.round(num(mostLots) / lots) || 1 : '')), _p: p }); } catch (e) { setErr(e.message); } finally { setBusy(false); }
+    try { setRep({ ...(await api.moves(sym, sz, days, candle, num(bottom) > 0 ? num(bottom) : '', num(mostLots) > 0 ? Math.round(num(mostLots) / lots) || 1 : '', fromStart)), _p: p }); } catch (e) { setErr(e.message); } finally { setBusy(false); }
   }
 
   // the same days and candles tried with a few other steps, so you can see which step returns most
@@ -66,7 +67,7 @@ export default function Analyze({ symbols, names }) {
       const rows = [];
       for (const st of steps) {
         const same = rep && !stale && st === num(size) && rep.peak_cost !== undefined;          // the step already counted above: use that very run
-        const r = same ? rep : await api.moves(sym2, st, days, candle, num(bottom) > 0 ? num(bottom) : '', num(mostLots) > 0 ? Math.round(num(mostLots) / lots) || 1 : '');
+        const r = same ? rep : await api.moves(sym2, st, days, candle, num(bottom) > 0 ? num(bottom) : '', num(mostLots) > 0 ? Math.round(num(mostLots) / lots) || 1 : '', fromStart);
         if (r.peak_cost === undefined) throw new Error(OLD_SERVER);
         const p = cyclesNet({ cycles: r.cycles, vol: r.cycle_vol, lotsPerLevel: lots, step: st, contract });
         const cap = capitalOf({ peakCost: r.peak_cost, contract, lotsPerLevel: lots });
@@ -102,6 +103,9 @@ export default function Analyze({ symbols, names }) {
       h(Field, { label: 'Lots per level (order size)', value: orderSize, onChangeText: setOrderSize, keyboard: 'numeric' }),
       h(Label, { style: { marginBottom: 6 } }, 'Days back'),
       h(Row, { style: { flexWrap: 'wrap' } }, DAYS.map(([d, t]) => h(Chip, { key: d, title: t, on: d === days, onPress: () => setDays(d) }))),
+      h(Label, { style: { marginBottom: 6 } }, 'Count it as'),
+      h(Row, { style: { flexWrap: 'wrap' } }, [[true, 'From the start price'], [false, 'Whole range']].map(([k, t]) => h(Chip, { key: String(k), title: t, on: k === fromStart, onPress: () => setFromStart(k) }))),
+      h(T, { color: C.dim, size: 12, style: { marginBottom: 8 } }, fromStart ? 'A bot started at the first price of the period: Top is that price and it has no lots above it.' : 'A grid covering the period\'s whole highest-to-lowest range, even the part above the start price.'),
       h(Label, { style: { marginBottom: 6 } }, 'Candle size'),
       h(Row, { style: { flexWrap: 'wrap' } }, CANDLES.map(([k, t]) => h(Chip, { key: k, title: t, on: k === candle, onPress: () => setCandle(k) }))),
       h(Row, null,
@@ -138,7 +142,7 @@ export default function Analyze({ symbols, names }) {
           h(View, { style: { flex: 1 } }, h(Label, null, 'Highest'), h(T, { bold: true, color: C.green }, px(rep.high))),
           h(View, { style: { flex: 1 } }, h(Label, null, 'Lowest'), h(T, { bold: true, color: C.red }, px(rep.low))),
           h(View, { style: { flex: 1 } }, h(Label, null, 'Start to end'), h(T, { bold: true }, `${px(rep.first)} to ${px(rep.last)}`))),
-        rep.levels ? h(T, { color: C.dim, size: 13, style: { marginTop: 8 } }, `Counted on ${rep.levels} fixed levels, ${px(rep.top)} down to ${px(rep.bottom)}, every ${px(P.size)}.`) : null),
+        rep.levels ? h(T, { color: C.dim, size: 13, style: { marginTop: 8 } }, `Counted on ${rep.levels} fixed levels, ${px(rep.top)} down to ${px(rep.bottom)}, every ${px(P.size)}. ` + (rep.from_start ? 'Top is the first price of the period, so there are no lots above it.' : 'Top is the highest price of the period.')) : null),
       e ? h(Card, null,
         h(Row, null,
           h(View, { style: { flex: 1 } }, h(Label, null, 'Cycles'), h(Big, { style: { fontSize: 24 } }, String(e.cycles))),

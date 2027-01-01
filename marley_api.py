@@ -472,10 +472,13 @@ def record_all(users=None):
 MAX_LEVELS = 20000
 
 
-def moves_report(candles, size: float, bottom: Optional[float] = None, max_levels: Optional[int] = None) -> dict:
-    """What a grid with step `size` would have done in the period: Top is the period's highest price and
-    Bottom its lowest (or the Bottom given, or as many levels as `max_levels` allows), fixed levels in between."""
-    hi = max(c[2] for c in candles)
+def moves_report(candles, size: float, bottom: Optional[float] = None, max_levels: Optional[int] = None,
+                 from_start: bool = False) -> dict:
+    """What a grid with step `size` would have done in the period: Top is the period's highest price (whole range) or,
+    with `from_start`, its first price (a bot started then has no lots above it); Bottom is the period's lowest
+    (or the Bottom given, or as many levels as `max_levels` allows), fixed levels in between."""
+    high = max(c[2] for c in candles)
+    hi = candles[0][1] if from_start else high
     lo = min(c[3] for c in candles)
     bot = min(bottom, hi) if bottom else lo
     if max_levels:
@@ -485,8 +488,8 @@ def moves_report(candles, size: float, bottom: Optional[float] = None, max_level
     sim = range_cycles(candles, hi, bot, size)
     return {"moves": sim["moves"], "cycles": sim["cycles"], "max_lots": sim["max_lots"], "peak_cost": round(sim["peak_cost"], 4),
             "held_end": sim["held_end"], "held_cost": round(sim["held_cost"], 4), "cycle_vol": round(sim["cycle_vol"], 4),
-            "top": hi, "bottom": bot, "levels": sim["levels"], "anchor": hi, "high": hi, "low": lo,
-            "range_pct": round(100 * (hi - lo) / lo, 2) if lo else None,
+            "top": hi, "bottom": bot, "levels": sim["levels"], "anchor": hi, "high": high, "low": lo, "from_start": bool(from_start),
+            "range_pct": round(100 * (high - lo) / lo, 2) if lo else None,
             "first": candles[0][1], "last": candles[-1][4]}
 
 
@@ -1404,6 +1407,7 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
         res = request.args.get("candle", DEFAULT_CANDLE)
         if res not in CANDLE_SIZES:
             return err("candle must be one of " + ", ".join(CANDLE_SIZES))
+        from_start = request.args.get("start") in ("1", "true")
         try:
             cs = get_candles(candle_fetcher, sym, res, days)
         except Exception as e:
@@ -1411,7 +1415,7 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
         if not cs:
             return err("no candles for that symbol", 404)
         try:
-            rep = moves_report(cs, size, bottom, levels)
+            rep = moves_report(cs, size, bottom, levels, from_start)
         except ValueError as e:
             return err(str(e))
         rep.update({"symbol": sym, "size": size, "days": days, "res": res,
