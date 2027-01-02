@@ -180,3 +180,35 @@ def test_events_in_build_and_extra_file(tmp_path):
     assert e.load_events(str(tmp_path / "none"))["cpi"] == e.build_events()["cpi"]
     full = o.build(walk(800), [], 20.0, None, None, None, None, None, 1, 1.0, None, e.build_events(), "2027-01-02")
     assert full["events"]["ok"] and full["events"]["upcoming"]
+
+
+def test_summary_grid_verdict_and_lean_rules():
+    base = {"price": 10.0, "regime": {"label": "normal", "atr": 0.5}, "analogues": {"horizons": {}}, "fit": [], "stress": {"rows": []}}
+    s = o.summary(base)
+    assert s["grid"]["label"] == "OK" and s["lean"]["label"] == "No lean"
+    risky = dict(base, analogues={"horizons": {"30": {"few": False, "similar": {"reach_bottom": 0.4, "up_share": 0.5, "ret": {"p50": 0.0}}, "all": {"up_share": 0.5, "ret": {"p50": 0.0}}}}})
+    s = o.summary(risky)
+    assert s["grid"]["label"] == "Risky" and s["actions"] and "Bottom" in s["grid"]["reasons"][0]
+    short = dict(base, stress={"rows": [{"fall_pct": -40, "left": 10, "keep": 50, "margin_ok": False}]})
+    assert o.summary(short)["grid"]["label"] == "Risky"
+    nogrid = {"price": 10.0, "regime": {"label": "calm", "atr": 0.5}}
+    assert o.summary(nogrid)["grid"]["label"] is None and o.summary(nogrid)["grid"]["needs"]
+    wild = dict(base, regime={"label": "wild", "atr": 0.5})
+    assert o.summary(wild)["grid"]["label"] == "Caution"
+    up_signals = dict(base, analogues={"horizons": {"30": {"few": False, "similar": {"up_share": 0.7, "ret": {"p50": 0.03}, "reach_bottom": 0.0}, "all": {"up_share": 0.55, "ret": {"p50": 0.01}}}}},
+                      bollinger={"ok": True, "now": {"pos": "at the lower band"}, "lower": {"7d": {"touch": {"cases": 30, "bounce": 0.7}, "normal": {"cases": 300, "bounce": 0.5}}}})
+    s = o.summary(up_signals)
+    assert s["lean"]["score"] == 2 and s["lean"]["label"] == "No lean" and "did not beat" in s["lean"]["reason"]      # no trusted track record
+    trusted = dict(up_signals, record={"ok": True, "events": {"up": {"better_than_normal": True, "right_share": 0.6}}})
+    assert o.summary(trusted)["lean"]["label"] == "Up lean"
+    assert o.summary(dict(trusted, record={"ok": True, "events": {"up": {"better_than_normal": True, "right_share": 0.5}}}))["lean"]["label"] == "No lean"
+
+
+def test_lean_is_scored_in_the_live_record():
+    cs = [(86400 * i, 10, 10.5, 9.5, 10 + (i * 0.01)) for i in range(120)]
+    e1 = {"symbol": "X", "date": "a", "ts": 86400 * 10, "price": 10.0, "drop10": 0.1, "up": 0.6, "cases": 30, "lean": 1}
+    e2 = {"symbol": "X", "date": "b", "ts": 86400 * 20, "price": 10.0, "drop10": 0.1, "up": 0.6, "cases": 30, "lean": -1}
+    r = o.score_log([e1, e2], {"X": cs}, 30, 86400 * 119)
+    assert r["lean"] == {"cases": 2, "right": 1}
+    full = o.build(walk(800), [], 20.0, 22.0, 10.0, 0.5, None, 0.1, 1, 5.0, 300.0)
+    assert full["summary"]["grid"]["label"] in ("OK", "Caution", "Risky")

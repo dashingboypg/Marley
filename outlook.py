@@ -438,6 +438,7 @@ def build(candles, hour_candles, price: float, top: Optional[float], bottom: Opt
             out["stress"] = stress(candles, price, top, bottom, step, contract, lots, leverage, balance)
     if contract and hour_candles and reg.get("atr"):
         out["best_step"] = best_step(hour_candles, reg["atr"], contract, lots, (counter / step) if counter and step else None)
+    out["summary"] = summary(out)
     return out
 
 
@@ -483,18 +484,122 @@ def record(candles, horizon: int = 30, every: int = 7, first: int = 250) -> dict
     return out
 
 
+def summary(out: dict) -> dict:
+    """The short verdict on top of the screen: how the grid stands (from numbers that can be checked) and a soft
+    direction lean (only when several signals agree AND the engine's own past odds beat normal odds)."""
+    res = {"grid": {"label": None, "reasons": [], "needs": []}, "lean": {"label": "No lean", "score": 0, "for": [], "reason": None},
+           "actions": []}
+    flags = []                                              # (level 1 = caution, 2 = risky, text, action or None)
+    g = res["grid"]
+    hz = ((out.get("analogues") or {}).get("horizons") or {}).get("30") or {}
+    sim = hz.get("similar")
+    have_grid = "fit" in out
+    if have_grid:
+        rb = (sim or {}).get("reach_bottom")
+        if rb is not None:
+            lvl = 2 if rb >= 0.30 else 1 if rb >= 0.10 else 0
+            if lvl:
+                flags.append((lvl, f"In past days like today, price touched your Bottom within 30 days {round(100 * rb)}% of the time.",
+                              "Raise the Bottom, or keep more money free for the deeper levels."))
+        st = out.get("stress") or {}
+        rows = st.get("rows") or []
+        if rows and "left" in rows[0]:
+            bad = [r for r in rows if not r.get("margin_ok", True)]
+            thin = [r for r in rows if r["left"] < r["keep"]]
+            if bad:
+                flags.append((2, f"The worst fall on record ({bad[0]['fall_pct']}%) would leave too little margin for the lots held.",
+                              "Add money or raise the Bottom before a fall like that."))
+            elif thin:
+                flags.append((1, f"The worst fall on record ({thin[0]['fall_pct']}%) would leave less than the 'keep at least' amount.", "Keep a bit more money free."))
+        elif rows:
+            g["needs"].append("Fill in the money in the account to test the worst falls.")
+        fit = out.get("fit") or []
+        if any("very tight" in x for x in fit):
+            flags.append((1, "The step is very small against a normal day's move, so fees take a large share.", "Consider a bigger step."))
+        if any("wide, few cycles" in x for x in fit):
+            flags.append((1, "The step is large against a normal day's move: few cycles.", None))
+        if any("above the lowest price of the last 90 days" in x for x in fit):
+            flags.append((1, "Your Bottom is above the lowest price of the last 90 days: a repeat would leave no more buys.", "Consider a lower Bottom."))
+        gp = out.get("gaps") or {}
+        if gp.get("p95_steps") is not None and gp["p95_steps"] >= 3:
+            flags.append((1, f"1 day in 20 opens more than {gp['p95_steps']} steps away: many levels can fill at once.", None))
+    else:
+        g["needs"].append("Fill in Top, Bottom and Step to get the grid verdict.")
+    ev = out.get("events") or {}
+    for u in (ev.get("upcoming") or []):
+        k = (ev.get("kinds") or {}).get(u["kind"]) or {}
+        if u["in_days"] <= 7 and (k.get("range_x") or {}).get("p50", 0) >= 1.5:
+            flags.append((1, f"{u['name']} in {u['in_days']} day(s): on those days the range was usually {k['range_x']['p50']}x normal.",
+                          "Make sure free margin is comfortable before that day."))
+            break
+    if (out.get("regime") or {}).get("label") == "wild":
+        flags.append((1, "Volatility is wild compared with the history.", None))
+    if have_grid or flags:
+        g["label"] = "Risky" if any(f[0] == 2 for f in flags) else "Caution" if flags else "OK"
+        g["reasons"] = [f[1] for f in sorted(flags, key=lambda f: -f[0])]
+        res["actions"] = [f[2] for f in sorted(flags, key=lambda f: -f[0]) if f[2]]
+        if g["label"] == "OK":
+            g["reasons"] = ["Nothing in the history argues against this grid."]
+            res["actions"] = ["Keep it running."]
+    # ---- the soft lean
+    votes, lean = [], res["lean"]
+    if sim and not hz.get("few") and hz.get("all"):
+        d_up = sim["up_share"] - hz["all"]["up_share"]
+        if d_up >= 0.10 and sim["ret"]["p50"] > hz["all"]["ret"]["p50"]:
+            votes.append((1, "similar past days were followed by a rise more often than normal"))
+        elif d_up <= -0.10 and sim["ret"]["p50"] < hz["all"]["ret"]["p50"]:
+            votes.append((-1, "similar past days were followed by a fall more often than normal"))
+    for key, name, lo_word, hi_word in (("bollinger", "Bollinger", "lower band", "upper band"), ("nw", "the Nadaraya-Watson envelope", "lower envelope", "upper envelope")):
+        b = out.get(key) or {}
+        if not b.get("ok"):
+            continue
+        pos = (b.get("now") or {}).get("pos") or ""
+        side, word, sgn = ("lower", lo_word, 1) if "lower" in pos else ("upper", hi_word, -1) if "upper" in pos else (None, None, 0)
+        if side:
+            st7 = ((b.get(side) or {}).get("7d") or {})
+            t, n = st7.get("touch"), st7.get("normal")
+            if t and n and t["cases"] >= 10 and t["bounce"] - n["bounce"] >= 0.08:
+                votes.append((sgn, f"price is at {name}'s {word}, where a turn back has been more common than normal"))
+    z = out.get("zones") or {}
+    a = (out.get("regime") or {}).get("atr") or 0
+    px0 = out.get("price") or 0
+    for zz in (z.get("zones") or []):
+        if a and zz["touches"] >= 4 and zz["held"] >= 2 * max(1, zz["broke"]):
+            if zz["side"] == "support" and 0 <= px0 - zz["high"] <= a:
+                votes.append((1, f"price sits just above a support zone ({zz['low']} to {zz['high']}) that held {zz['held']} of {zz['touches']} times"))
+            if zz["side"] == "resistance" and 0 <= zz["low"] - px0 <= a:
+                votes.append((-1, f"price sits just below a resistance zone ({zz['low']} to {zz['high']}) that held {zz['held']} of {zz['touches']} times"))
+    lean["score"] = sum(v[0] for v in votes)
+    lean["for"] = [v[1] for v in votes]
+    rec = (out.get("record") or {})
+    ev_up = ((rec.get("events") or {}).get("up") if rec.get("ok") else None)
+    trusted = bool(ev_up and ev_up["better_than_normal"] and ev_up["right_share"] >= 0.55)
+    if lean["score"] >= 2 or lean["score"] <= -2:
+        if trusted:
+            lean["label"] = "Up lean" if lean["score"] > 0 else "Down lean"
+            lean["confidence"] = "low to moderate"
+        else:
+            lean["reason"] = "Several signals agree, but this engine's own past odds did not beat normal odds on this instrument, so no lean is shown."
+    elif votes:
+        lean["reason"] = "The signals disagree or are weak."
+    else:
+        lean["reason"] = "No signal stands out."
+    return res
+
+
 def log_entry(out: dict, symbol: str, date: str, ts: int) -> Optional[dict]:
     """The 30-day odds just shown, as one line for the live record (None when there were no odds)."""
     hz = ((out.get("analogues") or {}).get("horizons") or {}).get("30")
     if not hz or not hz.get("similar") or hz.get("few"):
         return None
     return {"symbol": symbol, "date": date, "ts": ts, "price": out.get("price"),
-            "drop10": hz["similar"]["drop"]["10"], "up": hz["similar"]["up_share"], "cases": hz["similar"]["cases"]}
+            "drop10": hz["similar"]["drop"]["10"], "up": hz["similar"]["up_share"], "cases": hz["similar"]["cases"],
+            "lean": {"Up lean": 1, "Down lean": -1}.get(((out.get("summary") or {}).get("lean") or {}).get("label"), 0)}
 
 
 def score_log(entries: List[dict], candles_by_symbol: dict, horizon: int = 30, now: Optional[int] = None) -> dict:
     """Score the odds the app really showed: once `horizon` days have passed, look at what the price did."""
-    rows = []
+    rows, leans = [], []
     for e in entries:
         cs = candles_by_symbol.get(e["symbol"]) or []
         if not cs or not e.get("price"):
@@ -508,8 +613,12 @@ def score_log(entries: List[dict], candles_by_symbol: dict, horizon: int = 30, n
         ret = seg[-1][4] / e["price"] - 1
         dip = min(c[3] for c in seg) / e["price"] - 1
         rows.append((e["drop10"], 1 if dip <= -0.10 else 0, e["up"], 1 if ret > 0 else 0))
+        if e.get("lean"):
+            leans.append(1 if (ret > 0) == (e["lean"] > 0) else 0)
     pending = len(entries) - len(rows)
     out = {"scored": len(rows), "waiting": pending}
+    if leans:
+        out["lean"] = {"cases": len(leans), "right": sum(leans)}
     if rows:
         out["drop10"] = {"right": sum(1 for p, a, _, _ in rows if (p >= 0.5) == bool(a)), "cases": len(rows),
                          "said_avg": _r(sum(r[0] for r in rows) / len(rows), 2), "happened": _r(sum(r[1] for r in rows) / len(rows), 2)}

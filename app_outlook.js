@@ -28,6 +28,17 @@ export function Report({ d, hz, setHz, log }) {
   const reg = d.regime;
   const rec = d.record && d.record.ok ? d.record : null;
   return h(View, null,
+    d.summary ? h(Card, { style: { borderWidth: 1, borderColor: d.summary.grid.label === 'Risky' ? C.red : d.summary.grid.label === 'Caution' ? C.amber : C.green } },
+      h(Label, null, 'Summary'),
+      d.summary.grid.label ? h(View, null,
+        h(T, { bold: true, size: 20, color: d.summary.grid.label === 'Risky' ? C.red : d.summary.grid.label === 'Caution' ? C.amber : C.green, style: { marginTop: 4 } }, `Grid: ${d.summary.grid.label}`),
+        h(Lines, { rows: d.summary.grid.reasons })) : null,
+      d.summary.grid.needs.length ? h(T, { color: C.dim, size: 13, style: { marginTop: 6 } }, d.summary.grid.needs.join(' ')) : null,
+      h(T, { bold: true, size: 17, style: { marginTop: 12 } }, `Direction: ${d.summary.lean.label}${d.summary.lean.confidence ? ` (${d.summary.lean.confidence} confidence)` : ''}`),
+      h(Lines, { rows: d.summary.lean.for.length ? [...d.summary.lean.for.map((x) => '+ ' + x), d.summary.lean.reason] : [d.summary.lean.reason] }),
+      d.summary.actions.length ? h(View, { style: { marginTop: 10 } }, h(Label, null, 'What you could do'), h(Lines, { rows: d.summary.actions })) : null,
+      h(T, { color: C.dim, size: 12, style: { marginTop: 10 } }, 'A summary of the history below, not advice. You decide; nothing changes on its own.')) : null,
+
     d ? h(Card, null,
       h(Label, null, `${d.symbol} today`),
       h(Lines, { rows: [
@@ -110,6 +121,7 @@ export function Report({ d, hz, setHz, log }) {
       h(Lines, { rows: [
         log.scored ? `${log.scored} past outlooks have finished their 30 days${log.since ? ` (since ${log.since})` : ''}.` : `No outlook has finished its 30 days yet (${log.waiting || 0} waiting${log.since ? `, since ${log.since}` : ''}). One is saved per instrument per day when you open this screen.`,
         log.drop10 ? `"Falls 10% or more": on the right side of 50% ${log.drop10.right} of ${log.drop10.cases}; it said ${pc(log.drop10.said_avg)} on average, it happened ${pc(log.drop10.happened)}.` : null,
+        log.lean ? `"Up lean" / "Down lean" calls: ${log.lean.right} of ${log.lean.cases} went the way it leaned.` : null,
         log.up ? `"Ends higher": right ${log.up.right} of ${log.up.cases}; said ${pc(log.up.said_avg)}, happened ${pc(log.up.happened)}.` : null] })) : null);
 }
 
