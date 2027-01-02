@@ -32,6 +32,8 @@ Rows (names are not case-sensitive), see the two `*_secret_example.json` files:
 | Symbol | e.g. SOXLBUSD |
 | Step | buy levels this far apart |
 | Counter_Step | each lot sells this far above where it was bought (default = Step) |
+
+Strategy and Analyze have a **Counter step** box next to the step; leave it blank for the same as Step. The cycle count, profit, fees, capital and return are then worked out with each lot sold that far above its buy (paper loss and Keep at least depend only on the buy levels and do not change). Strategy saves it as Counter_Step when it starts the bot. "Compare steps" varies the step and keeps the counter step you typed.
 | Order_Size | lots per order (default 1) |
 | Max_Position | the most lots it may hold; the only size limit |
 | Leverage | used to show margin needs |

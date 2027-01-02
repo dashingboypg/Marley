@@ -183,11 +183,13 @@ export function planRange({ top, bottom, step, lotsPerLevel, contract, leverage,
 export const moneyLeft = ({ balance, reserve, keep }) => (balance === null || balance === undefined ? null : balance - (reserve || 0) - keep);
 
 // profit if every level of the range is bought once and sold one step higher, after fees at the prices really traded:
-// the buy and sell prices of all levels add up to 2*N*Top - s*N*(N-2)
-export function onePassNet({ top, step, levels, contract, lotsPerLevel = 1 }) {
+// (counter = the distance up to the sell; blank or 0 = the step). The buy and sell prices of all levels add up to
+// 2*N*Top - s*N*(N-1) + N*counter, which is 2*N*Top - s*N*(N-2) when the counter is the step
+export function onePassNet({ top, step, levels, contract, lotsPerLevel = 1, counter }) {
   if (!(levels > 0) || !(step > 0)) return 0;
-  const vol = 2 * levels * top - step * levels * (levels - 2);
-  return lotsPerLevel * (levels * step * contract - vol * contract * FEE_RATE);
+  const k = counter > 0 ? counter : step;
+  const vol = 2 * levels * top - step * levels * (levels - 1) + levels * k;
+  return lotsPerLevel * (levels * k * contract - vol * contract * FEE_RATE);
 }
 
 // estimated return in %: profit over the capital it needed (null when there is no capital)
@@ -210,8 +212,9 @@ export function sellOutTotal({ net, lots, contract }) {
 }
 
 // profit of `cycles` finished cycles whose buy and sell prices added up to `vol` (fees paid at the prices actually traded)
-export const cyclesNet = ({ cycles, vol, lotsPerLevel, step, contract }) =>
-  lotsPerLevel * (cycles * step * contract - vol * contract * FEE_RATE);
+// each cycle earns the counter step (the step when there is none)
+export const cyclesNet = ({ cycles, vol, lotsPerLevel, step, contract, counter }) =>
+  lotsPerLevel * (cycles * (counter > 0 ? counter : step) * contract - vol * contract * FEE_RATE);
 
 // ---- app update: the newest build is a GitHub release called "latest" whose notes say "build=<number>"
 export const parseBuild = (text) => { const m = /build=(\d+)/.exec(String(text || '')); return m ? Number(m[1]) : null; };

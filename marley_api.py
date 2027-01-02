@@ -474,7 +474,7 @@ MAX_LEVELS = 20000
 
 
 def moves_report(candles, size: float, bottom: Optional[float] = None, max_levels: Optional[int] = None,
-                 from_start: bool = False) -> dict:
+                 from_start: bool = False, counter: Optional[float] = None) -> dict:
     """What a grid with step `size` would have done in the period: Top is the period's highest price (whole range) or,
     with `from_start`, its first price (a bot started then has no lots above it); Bottom is the period's lowest
     (or the Bottom given, or as many levels as `max_levels` allows), fixed levels in between."""
@@ -486,8 +486,8 @@ def moves_report(candles, size: float, bottom: Optional[float] = None, max_level
         bot = max(bot, hi - (max_levels - 1) * size)
     if level_count(hi, bot, size) > MAX_LEVELS:
         raise ValueError(f"that is more than {MAX_LEVELS} levels: use a bigger step")
-    sim = range_cycles(candles, hi, bot, size)
-    return {"moves": sim["moves"], "cycles": sim["cycles"], "max_lots": sim["max_lots"], "peak_cost": round(sim["peak_cost"], 4),
+    sim = range_cycles(candles, hi, bot, size, counter)
+    return {"counter": sim["counter"], "moves": sim["moves"], "cycles": sim["cycles"], "max_lots": sim["max_lots"], "peak_cost": round(sim["peak_cost"], 4),
             "held_end": sim["held_end"], "held_cost": round(sim["held_cost"], 4), "cycle_vol": round(sim["cycle_vol"], 4),
             "top": hi, "bottom": bot, "levels": sim["levels"], "anchor": hi, "high": high, "low": lo, "from_start": bool(from_start),
             "range_pct": round(100 * (high - lo) / lo, 2) if lo else None,
@@ -1385,8 +1385,11 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
         try:
             top, bottom = float(request.args.get("top", "0")), float(request.args.get("bottom", "0"))
             step, days = float(request.args.get("step", "0")), float(request.args.get("days", "365"))
+            counter = float(request.args["counter"]) if request.args.get("counter") not in (None, "") else None
         except ValueError:
-            return err("top, bottom, step and days must be numbers")
+            return err("top, bottom, step, counter and days must be numbers")
+        if counter is not None and not (counter > 0):
+            return err("counter step must be above 0")
         if not (step > 0) or not (top > 0) or not (0 < bottom <= top) or not (0 < days <= 366):
             return err("top, bottom and step must be above 0, bottom not above top, days up to 366")
         if level_count(top, bottom, step) > MAX_LEVELS:
@@ -1397,8 +1400,8 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
             return err(f"could not get candles: {type(e).__name__}", 502)
         if not cs:
             return err("no candles for that symbol", 404)
-        sim = range_cycles(cs, top, bottom, step)
-        return jsonify({"symbol": sym, "days": days, "res": DEFAULT_CANDLE, "cycles": sim["cycles"], "cycle_vol": round(sim["cycle_vol"], 4),
+        sim = range_cycles(cs, top, bottom, step, counter)
+        return jsonify({"symbol": sym, "days": days, "counter": sim["counter"], "res": DEFAULT_CANDLE, "cycles": sim["cycles"], "cycle_vol": round(sim["cycle_vol"], 4),
                         "max_lots": sim["max_lots"], "peak_cost": round(sim["peak_cost"], 4), "held_end": sim["held_end"],
                         "held_cost": round(sim["held_cost"], 4), "levels": sim["levels"],
                         "history_days": round(history_days(cs, RES_SECONDS[DEFAULT_CANDLE]), 2)})
@@ -1601,8 +1604,11 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
             days = float(request.args.get("days", "7"))
             bottom = float(request.args["bottom"]) if request.args.get("bottom") not in (None, "") else None
             levels = int(float(request.args["levels"])) if request.args.get("levels") not in (None, "") else None
+            counter = float(request.args["counter"]) if request.args.get("counter") not in (None, "") else None
         except ValueError:
-            return err("size, days, bottom and levels must be numbers")
+            return err("size, days, bottom, levels and counter must be numbers")
+        if counter is not None and not (counter > 0):
+            return err("counter step must be above 0")
         if not (size > 0) or not (0 < days <= 366):
             return err("size must be above 0 and days between 0 and 366")
         if (bottom is not None and not (bottom > 0)) or (levels is not None and not (1 <= levels <= 100000)):
@@ -1618,7 +1624,7 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
         if not cs:
             return err("no candles for that symbol", 404)
         try:
-            rep = moves_report(cs, size, bottom, levels, from_start)
+            rep = moves_report(cs, size, bottom, levels, from_start, counter)
         except ValueError as e:
             return err(str(e))
         rep.update({"symbol": sym, "size": size, "days": days, "res": res,

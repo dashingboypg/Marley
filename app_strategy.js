@@ -21,7 +21,7 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
   const [chosen, setChosen] = useState('');                      // instrument picked here (new bot, or a bot with none yet)
   const [ctx, setCtx] = useState(null);
   const [ctxErr, setCtxErr] = useState('');
-  const [f, setF] = useState({ top: '', bottom: '', step: '', lots: '1', lev: '', cap: '', stop: '', reserve: '', balance: '' });
+  const [f, setF] = useState({ top: '', bottom: '', step: '', counter: '', lots: '1', lev: '', cap: '', stop: '', reserve: '', balance: '' });
   const [rep, setRep] = useState({});                            // past-candle counts of the plan's range, by days
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
@@ -55,6 +55,7 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
   const top = num(val('top', priceHint));
   const bottom = num(f.bottom);
   const step = num(f.step);
+  const counter = num(f.counter) > 0 ? num(f.counter) : 0;      // blank = same as the step
   const lotsPer = Math.max(1, Math.round(num(f.lots, 1)));
   const lev = num(val('lev', levHint));
   const maxCap = num(f.cap, 0);
@@ -75,15 +76,15 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
     let live = true;
     const t = setTimeout(async () => {
       try {
-        const a = await api.rangeCycles(symbol, top, floorUsed, step, 30);
-        if (a.peak_cost === undefined) throw new Error('The server is out of date: update it, then open this screen again.');
+        const a = await api.rangeCycles(symbol, top, floorUsed, step, 30, counter);
+        if (a.peak_cost === undefined || (counter && a.counter === undefined)) throw new Error('The server is out of date: update it, then open this screen again.');
         if (live) setRep((r) => ({ ...r, 30: a }));
-        const y = await api.rangeCycles(symbol, top, floorUsed, step, 365);
+        const y = await api.rangeCycles(symbol, top, floorUsed, step, 365, counter);
         if (live) setRep((r) => ({ ...r, 30: a, 365: y }));
       } catch (e) { if (live) setRep((r) => ({ ...r, err: e.message })); }
     }, 900);
     return () => { live = false; clearTimeout(t); };
-  }, [symbol, levels, step, top, floorUsed]);
+  }, [symbol, levels, step, counter, top, floorUsed]);
 
   const running = !isNew && ((row && row.running) || (ctx && ctx.running));
   const ready = plan && plan.fits && plan.levels >= 1 && (!isNew || (symbol && from)) && symbol;
@@ -96,7 +97,7 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
     const lines = [
       `Instrument: ${symbol}`,
       `Buy from ${px(top)} down to ${px(bottomUsed)} (${plan.levels} levels)`,
-      `Step ${px(step)}, ${lotsPer} lot${lotsPer === 1 ? '' : 's'} per level, up to ${maxPos} lots`,
+      `Step ${px(step)}${counter ? `, counter step ${px(counter)}` : ''}, ${lotsPer} lot${lotsPer === 1 ? '' : 's'} per level, up to ${maxPos} lots`,
       `Leverage ${lev}x (set the same on Delta)`,
       ...(running ? [`${target} is running: it will be stopped (its orders cancelled), changed and started again.`] : []),
       `Keep at least ${money(plan.keep, 0)} on the account`,
@@ -117,7 +118,7 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
         await refreshBots();
       }
       if (running) { setMsg({ kind: 'info', text: 'Stopping the bot...' }); await api.stop(name); didStop = true; }
-      const settings = { Step: fix(step), Counter_Step: fix(step), Order_Size: String(lotsPer), Max_Position: String(maxPos), Leverage: String(lev), Floor_Price: fix(bottomUsed), Top_Price: f.top !== '' ? fix(top) : '', Stop_After_Lots: f.stop !== '' ? String(Math.max(1, Math.round(num(f.stop, 1)))) : '' };
+      const settings = { Step: fix(step), Counter_Step: fix(counter || step), Order_Size: String(lotsPer), Max_Position: String(maxPos), Leverage: String(lev), Floor_Price: fix(bottomUsed), Top_Price: f.top !== '' ? fix(top) : '', Stop_After_Lots: f.stop !== '' ? String(Math.max(1, Math.round(num(f.stop, 1)))) : '' };
       if (!isNew && !ownSymbol && symbol) settings.Symbol = symbol;
       await api.saveSettings(name, settings);
       await api.start(name);
@@ -134,14 +135,14 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
   const r30 = rep[30], r365 = rep[365];
   const est = (r, days) => {
     if (!r || !plan || !contract) return null;
-    const p = cyclesNet({ cycles: r.cycles, vol: r.cycle_vol, lotsPerLevel: lotsPer, step, contract });
+    const p = cyclesNet({ cycles: r.cycles, vol: r.cycle_vol, lotsPerLevel: lotsPer, step, counter, contract });
     const real = Math.min(days, r.history_days || days);                    // days of history really there
     const cap = capitalOf({ peakCost: r.peak_cost, contract, lotsPerLevel: lotsPer });
     return { cycles: r.cycles, profit: p, perDay: perDay(p, real), ret: returnPct(p, cap), cap, days, lots: r.max_lots * lotsPer, short: real < days - 1 ? Math.max(1, Math.round(real)) : 0 };
   };
   const e30 = est(r30, 30), e365 = est(r365, 365);
   const atPrice = plan && plan.fits && contract && price ? paperLossAt({ top, step, levels: plan.levels, price, contract, lotsPerLevel: lotsPer }) : null;
-  const pass = plan && plan.fits && contract ? onePassNet({ top, step, levels: plan.levels, contract, lotsPerLevel: lotsPer }) : 0;
+  const pass = plan && plan.fits && contract ? onePassNet({ top, step, levels: plan.levels, contract, lotsPerLevel: lotsPer, counter }) : 0;
   const retLine = (e) => (e.ret === null || e.ret === undefined ? null : h(T, { color: C.sky, size: 13 }, `Estimated return ${e.ret}% on max capital, ${periodName(e.days)}`));
   const since = (e, name) => (e.short ? `${name} (only ${e.short} day${e.short === 1 ? '' : 's'} of history)` : name);
 
@@ -172,7 +173,8 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
           h(View, { style: { flex: 1 } }, h(Field, { label: 'Bottom price', value: f.bottom, onChangeText: (v) => set('bottom', v), keyboard: 'decimal-pad' }))),
         h(Row, null,
           h(View, { style: { flex: 1, marginRight: 8 } }, h(Field, { label: 'Step (move size)', value: f.step, onChangeText: (v) => set('step', v), keyboard: 'decimal-pad' })),
-          h(View, { style: { flex: 1 } }, h(Field, { label: 'Lots per level', value: f.lots, onChangeText: (v) => set('lots', v), keyboard: 'numeric' }))),
+          h(View, { style: { flex: 1 } }, h(Field, { label: 'Counter step (blank = same)', value: f.counter, placeholder: step ? fix(step) : '', onChangeText: (v) => set('counter', v), keyboard: 'decimal-pad' }))),
+        h(Field, { label: 'Lots per level', value: f.lots, onChangeText: (v) => set('lots', v), keyboard: 'numeric' }),
         h(Row, null,
           h(View, { style: { flex: 1, marginRight: 8 } }, h(Field, { label: 'Leverage', value: f.lev, placeholder: levHint ? `${levHint}x` : '', onChangeText: (v) => set('lev', v), keyboard: 'decimal-pad' })),
           h(View, { style: { flex: 1 } }, h(Field, { label: 'Max capital (blank = whole range)', value: f.cap, onChangeText: (v) => set('cap', v), keyboard: 'decimal-pad' }))),

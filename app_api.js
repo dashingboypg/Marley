@@ -61,12 +61,12 @@ export const api = {
   stop: (name) => call('POST', `/api/bots/${enc(name)}/stop`, { confirm: name }),
   stopKeep: (name) => call('POST', `/api/bots/${enc(name)}/stop-keep-orders`, { confirm: name }),
   saveSettings: (name, settings) => call('PUT', `/api/bots/${enc(name)}/settings`, { settings }),
-  moves: (symbol, size, days, candle, bottom, levels, start) =>
-    call('GET', `/api/moves?symbol=${enc(symbol)}&size=${enc(size)}&days=${enc(days)}&candle=${enc(candle)}${bottom ? `&bottom=${enc(bottom)}` : ''}${levels ? `&levels=${enc(levels)}` : ''}${start ? '&start=1' : ''}`, undefined, 240000),
+  moves: (symbol, size, days, candle, bottom, levels, start, counter) =>
+    call('GET', `/api/moves?symbol=${enc(symbol)}&size=${enc(size)}&days=${enc(days)}&candle=${enc(candle)}${bottom ? `&bottom=${enc(bottom)}` : ''}${levels ? `&levels=${enc(levels)}` : ''}${start ? '&start=1' : ''}${counter ? `&counter=${enc(counter)}` : ''}`, undefined, 240000),
   plan: (name, symbol, isNew) =>
     call('GET', `/api/bots/${enc(name)}/plan${symbol ? `?symbol=${enc(symbol)}${isNew ? '&new=1' : ''}` : ''}`),
-  rangeCycles: (symbol, top, bottom, step, days) =>
-    call('GET', `/api/plan/range?symbol=${enc(symbol)}&top=${enc(top)}&bottom=${enc(bottom)}&step=${enc(step)}&days=${enc(days)}`, undefined, 240000),
+  rangeCycles: (symbol, top, bottom, step, days, counter) =>
+    call('GET', `/api/plan/range?symbol=${enc(symbol)}&top=${enc(top)}&bottom=${enc(bottom)}&step=${enc(step)}&days=${enc(days)}${counter ? `&counter=${enc(counter)}` : ''}`, undefined, 240000),
   cloneAccount: (from, label, symbol) => call('POST', '/api/accounts/clone', { from, label, symbol }),
   daily: (days) => call('GET', `/api/daily?days=${enc(days)}`),
   dailyBot: (name, days) => call('GET', `/api/bots/${enc(name)}/daily?days=${enc(days)}`),

@@ -17,6 +17,7 @@ export default function Analyze({ symbols, names }) {
   const [days, setDays] = useState('7');
   const [candle, setCandle] = useState('3m');
   const [fromStart, setFromStart] = useState(true);        // true: a bot started at the first price (no lots above it); false: the grid covers the whole high-to-low range
+  const [counter, setCounter] = useState('');          // blank = the same as the move size
   const [bottom, setBottom] = useState('');
   const [mostLots, setMostLots] = useState('');
   const [lotSize, setLotSize] = useState('');
@@ -42,7 +43,7 @@ export default function Analyze({ symbols, names }) {
   }, [(names || []).join(','), (symbols || []).join(',')]);
 
   // the settings a result is counted with; if any changes afterwards the result is marked old
-  const stamp = () => ({ sym: symbol.trim().toUpperCase(), size: num(size), lots: Math.max(1, Math.round(num(orderSize, 1))), days, candle, start: fromStart, bottom: num(bottom) || 0, most: num(mostLots) || 0 });
+  const stamp = () => ({ sym: symbol.trim().toUpperCase(), size: num(size), lots: Math.max(1, Math.round(num(orderSize, 1))), days, candle, start: fromStart, counter: num(counter) > 0 ? num(counter) : 0, bottom: num(bottom) || 0, most: num(mostLots) || 0 });
 
   async function run() {
     const sym = symbol.trim().toUpperCase();
@@ -50,7 +51,7 @@ export default function Analyze({ symbols, names }) {
     if (!sym || !(sz > 0)) { setErr('Give a symbol and a move size above 0.'); return; }
     setBusy(true); setErr(''); setRep(null); setCmp(null);
     const p = stamp();
-    try { setRep({ ...(await api.moves(sym, sz, days, candle, num(bottom) > 0 ? num(bottom) : '', num(mostLots) > 0 ? Math.round(num(mostLots) / lots) || 1 : '', fromStart)), _p: p }); } catch (e) { setErr(e.message); } finally { setBusy(false); }
+    try { setRep({ ...(await api.moves(sym, sz, days, candle, num(bottom) > 0 ? num(bottom) : '', num(mostLots) > 0 ? Math.round(num(mostLots) / lots) || 1 : '', fromStart, p.counter)), _p: p }); } catch (e) { setErr(e.message); } finally { setBusy(false); }
   }
 
   // the same days and candles tried with a few other steps, so you can see which step returns most
@@ -67,9 +68,9 @@ export default function Analyze({ symbols, names }) {
       const rows = [];
       for (const st of steps) {
         const same = rep && !stale && st === num(size) && rep.peak_cost !== undefined;          // the step already counted above: use that very run
-        const r = same ? rep : await api.moves(sym2, st, days, candle, num(bottom) > 0 ? num(bottom) : '', num(mostLots) > 0 ? Math.round(num(mostLots) / lots) || 1 : '', fromStart);
-        if (r.peak_cost === undefined) throw new Error(OLD_SERVER);
-        const p = cyclesNet({ cycles: r.cycles, vol: r.cycle_vol, lotsPerLevel: lots, step: st, contract });
+        const r = same ? rep : await api.moves(sym2, st, days, candle, num(bottom) > 0 ? num(bottom) : '', num(mostLots) > 0 ? Math.round(num(mostLots) / lots) || 1 : '', fromStart, p0.counter);
+        if (r.peak_cost === undefined || (p0.counter && r.counter === undefined)) throw new Error(OLD_SERVER);
+        const p = cyclesNet({ cycles: r.cycles, vol: r.cycle_vol, lotsPerLevel: lots, step: st, counter: p0.counter, contract });
         const cap = capitalOf({ peakCost: r.peak_cost, contract, lotsPerLevel: lots });
         rows.push({ step: st, cycles: r.cycles, profit: p, cap, ret: returnPct(p, cap) });
         setCmp({ p: p0, rows: [...rows] });
@@ -84,9 +85,9 @@ export default function Analyze({ symbols, names }) {
   const cur = stamp();
   const stale = !!(rep && rep._p && JSON.stringify(rep._p) !== JSON.stringify(cur));       // settings changed after counting
   const P = rep && rep._p ? rep._p : cur;                                                   // always show a result with the settings it was counted with
-  const oldServer = !!(rep && rep.peak_cost === undefined);
+  const oldServer = !!(rep && (rep.peak_cost === undefined || (P.counter && rep.counter === undefined)));
   const e = rep && contract && !oldServer ? { cycles: rep.cycles } : null;
-  const net = e ? cyclesNet({ cycles: e.cycles, vol: rep.cycle_vol, lotsPerLevel: P.lots, step: P.size, contract }) : null;
+  const net = e ? cyclesNet({ cycles: e.cycles, vol: rep.cycle_vol, lotsPerLevel: P.lots, step: P.size, counter: P.counter, contract }) : null;
   const maxLots = rep ? rep.max_lots * P.lots : 0;
   const maxCap = rep && contract && !oldServer ? capitalOf({ peakCost: rep.peak_cost, contract, lotsPerLevel: P.lots }) : 0;
   const ret = e ? returnPct(net, maxCap) : null;
@@ -100,6 +101,7 @@ export default function Analyze({ symbols, names }) {
       h(Gap, { n: 8 }),
       h(InstrumentPicker, { label: 'Instrument', value: symbol, mine, onChange: (v) => { setSymbol(v); setRep(null); } }),
       h(Field, { label: 'Move size (price units)', value: size, onChangeText: setSize, keyboard: 'decimal-pad' }),
+      h(Field, { label: 'Counter step (blank = same as move size)', value: counter, onChangeText: setCounter, keyboard: 'decimal-pad' }),
       h(Field, { label: 'Lots per level (order size)', value: orderSize, onChangeText: setOrderSize, keyboard: 'numeric' }),
       h(Label, { style: { marginBottom: 6 } }, 'Days back'),
       h(Row, { style: { flexWrap: 'wrap' } }, DAYS.map(([d, t]) => h(Chip, { key: d, title: t, on: d === days, onPress: () => setDays(d) }))),
@@ -142,7 +144,7 @@ export default function Analyze({ symbols, names }) {
           h(View, { style: { flex: 1 } }, h(Label, null, 'Highest'), h(T, { bold: true, color: C.green }, px(rep.high))),
           h(View, { style: { flex: 1 } }, h(Label, null, 'Lowest'), h(T, { bold: true, color: C.red }, px(rep.low))),
           h(View, { style: { flex: 1 } }, h(Label, null, 'Start to end'), h(T, { bold: true }, `${px(rep.first)} to ${px(rep.last)}`))),
-        rep.levels ? h(T, { color: C.dim, size: 13, style: { marginTop: 8 } }, `Counted on ${rep.levels} fixed levels, ${px(rep.top)} down to ${px(rep.bottom)}, every ${px(P.size)}. ` + (rep.from_start ? 'Top is the first price of the period, so there are no lots above it.' : 'Top is the highest price of the period.')) : null),
+        rep.levels ? h(T, { color: C.dim, size: 13, style: { marginTop: 8 } }, `Counted on ${rep.levels} fixed levels, ${px(rep.top)} down to ${px(rep.bottom)}, every ${px(P.size)}` + (P.counter ? `, each lot sold ${px(P.counter)} above its buy` : '') + '. ' + (rep.from_start ? 'Top is the first price of the period, so there are no lots above it.' : 'Top is the highest price of the period.')) : null),
       e ? h(Card, null,
         h(Row, null,
           h(View, { style: { flex: 1 } }, h(Label, null, 'Cycles'), h(Big, { style: { fontSize: 24 } }, String(e.cycles))),

@@ -130,3 +130,14 @@ assert.equal(updateState('43', 'build=42'), 'same');
 assert.equal(updateState('__BUILD__', 'build=42'), 'unknown');
 assert.equal(updateState('41', 'nothing'), 'unknown');
 console.log('update ok');
+
+// ---- counter step (sell distance different from the buy step)
+{
+  const top = 20, s = 0.1, n = 40, k = 1.0, c = 0.5;
+  let vol = 0; for (let i = 0; i < n; i++) vol += 2 * (top - i * s) + k;
+  assert.ok(Math.abs(onePassNet({ top, step: s, levels: n, contract: c, lotsPerLevel: 2, counter: k }) - 2 * (n * k * c - vol * c * FEE_RATE)) < 1e-9);
+  assert.equal(onePassNet({ top, step: s, levels: n, contract: c }), onePassNet({ top, step: s, levels: n, contract: c, counter: s }));
+  assert.equal(onePassNet({ top, step: s, levels: n, contract: c }), onePassNet({ top, step: s, levels: n, contract: c, counter: 0 }));
+  assert.ok(Math.abs(cyclesNet({ cycles: 7, vol: 300, lotsPerLevel: 3, step: s, counter: k, contract: 2 }) - 3 * (7 * k * 2 - 300 * 2 * FEE_RATE)) < 1e-9);
+  assert.equal(cyclesNet({ cycles: 7, vol: 300, lotsPerLevel: 3, step: s, contract: 2 }), cyclesNet({ cycles: 7, vol: 300, lotsPerLevel: 3, step: s, counter: s, contract: 2 }));
+}
