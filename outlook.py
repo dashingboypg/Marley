@@ -416,7 +416,8 @@ def grid_fit(candles, price: float, top: float, bottom: float, step: float, reg:
 
 
 def build(candles, hour_candles, price: float, top: Optional[float], bottom: Optional[float], step: Optional[float],
-          counter: Optional[float], contract: Optional[float], lots: int, leverage: float, balance: Optional[float]) -> dict:
+          counter: Optional[float], contract: Optional[float], lots: int, leverage: float, balance: Optional[float],
+          events: Optional[dict] = None, today: Optional[str] = None) -> dict:
     """Everything the Outlook screen shows."""
     price = price or candles[-1][4]
     ratio = (bottom / price) if bottom and price and bottom < price else None
@@ -426,6 +427,11 @@ def build(candles, hour_candles, price: float, top: Optional[float], bottom: Opt
            "regime": reg, "ranges": rng, "analogues": analogues(candles, ratio), "zones": zones(candles),
            "bollinger": bollinger(candles), "nw": nw_envelope(candles), "gaps": gaps(candles, step),
            "record": record(candles)}
+    if events:
+        import events as ev_mod
+        out["events"] = ev_mod.study(candles, events, price, step)
+        if today:
+            out["events"]["upcoming"] = ev_mod.upcoming(events, today)
     if top and bottom and step and top > bottom > 0 and step > 0:
         out["fit"] = grid_fit(candles, price, top, bottom, step, reg, rng)
         if contract:

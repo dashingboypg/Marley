@@ -104,3 +104,5 @@ Home -> Outlook. Everything is a count over past daily candles (up to about 3 ye
 - **Bot check:** pick a bot to replay its Step / Counter step on past candles for the days the server recorded, against what it really did.
 
 Server: `outlook.py` (pure maths, tests in `test_outlook.py`), endpoints `/api/outlook`, `/api/outlook/log`, `/api/bots/<name>/reality`.
+
+**Data releases and Fed decisions.** `events.py` holds the FOMC decision days (2021 to 2027), CPI dates (exact from 2026) and the jobs report (BLS rule before late 2025, exact after). Outlook shows the next ones and how wide price's range was on such days against a normal day, and the next day, in your grid steps when a step is filled in. It measures size, not direction. To add or correct dates without a new build, put a file `events_extra.json` in the server folder, e.g. `{"cpi": ["2027-04-14"]}`.

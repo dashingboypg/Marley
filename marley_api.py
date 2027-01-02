@@ -1454,7 +1454,9 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
             cv = contract(sym)
         except Exception:
             cv = None
-        out = outlook_mod.build(days_c, hrs, px_now or days_c[-1][4], top, bottom, step, counter, cv, lots, leverage, balance)
+        import events as events_mod
+        out = outlook_mod.build(days_c, hrs, px_now or days_c[-1][4], top, bottom, step, counter, cv, lots, leverage, balance,
+                                events_mod.load_events(API_DIR), today_ist())
         out["symbol"] = sym
         try:                                              # one line a day per instrument, scored once 30 days have passed
             ent = outlook_mod.log_entry(out, sym, today_ist(), int(time.time()))

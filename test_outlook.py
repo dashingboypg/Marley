@@ -150,3 +150,33 @@ def test_the_log_endpoint_exists():
     _, h = t.login(c)
     j = c.get("/api/outlook/log", headers=h).get_json()
     assert "scored" in j and "waiting" in j
+
+
+def test_events_dates_and_study():
+    import events as e
+    ev = e.build_events()
+    assert "2027-01-27" in ev["fomc"] and "2026-03-06" in ev["nfp"] and "2026-01-02" not in ev["nfp"] and "2027-01-13" in ev["cpi"]
+    assert e._nfp_rule(2026, 2).isoformat() == "2026-03-06" and e._nfp_rule(2026, 3).isoformat() == "2026-04-03"
+    up = e.upcoming(ev, "2027-01-02", 30)
+    assert [u["kind"] for u in up] == ["nfp", "cpi", "fomc"] and up[0]["in_days"] == 6
+    # a world where only the event days are wide: the study must see it
+    import datetime
+    cs, d0 = [], datetime.datetime(2022, 1, 1)
+    days = {x for x in ev["fomc"]}
+    for i in range(700):
+        d = d0 + datetime.timedelta(days=i)
+        wide = d.strftime("%Y-%m-%d") in days
+        cs.append((int(d.replace(tzinfo=datetime.timezone.utc).timestamp()), 10.0, 10.0 + (1.0 if wide else 0.2), 10.0 - (1.0 if wide else 0.2), 10.0))
+    s = e.study(cs, ev, 10.0, 0.1)
+    k = s["kinds"]["fomc"]
+    assert k["range_x"]["p50"] > 4 and k["wider_than_1_5x"] == 1.0 and k["cases"] >= 15 and k["range_steps"] > k["normal_range_steps"]
+    assert s["kinds"]["cpi"]["few"] and s["kinds"]["cpi"]["cases"] == 0          # CPI dates are only exact from 2026
+
+
+def test_events_in_build_and_extra_file(tmp_path):
+    import events as e, json
+    (tmp_path / "events_extra.json").write_text(json.dumps({"cpi": ["2027-04-14"]}))
+    assert "2027-04-14" in e.load_events(str(tmp_path))["cpi"]
+    assert e.load_events(str(tmp_path / "none"))["cpi"] == e.build_events()["cpi"]
+    full = o.build(walk(800), [], 20.0, None, None, None, None, None, 1, 1.0, None, e.build_events(), "2027-01-02")
+    assert full["events"]["ok"] and full["events"]["upcoming"]

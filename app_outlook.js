@@ -76,6 +76,15 @@ export function Report({ d, hz, setHz, log }) {
       h(T, { color: C.dim, size: 12, style: { marginTop: 4 } }, `Each fall applied to today's price and your ${d.stress.levels}-level grid.`),
       h(Lines, { rows: d.stress.rows.map((r) => `A fall of ${r.fall_pct}% to ${px(r.price)}${r.below_bottom ? ' (below your Bottom)' : ''}: ${r.lots} lots held, paper loss ${r.loss}, keep at least ${r.keep}.${r.left !== undefined ? ` Money left ${r.left}${r.margin_ok ? '' : ': NOT enough margin for the lots held'}.` : ''}`) })) : null,
 
+    d.events && d.events.ok ? h(Card, null,
+      h(Label, null, 'Data releases and Fed decisions'),
+      h(T, { color: C.dim, size: 12, style: { marginTop: 4 } }, `How much price moved on those days against a normal day (a normal day's range is ${d.events.normal_range_pct}%). It shows size, not direction: nobody knows the surprise in advance. Dates before 2026 may be a day off for the jobs report; CPI is exact only from 2026.`),
+      h(Lines, { rows: [
+        ...(d.events.upcoming || []).length ? ['Coming up: ' + d.events.upcoming.slice(0, 5).map((u) => `${u.name.split(' (')[0]} ${u.date.slice(5)} (${u.in_days === 0 ? 'today' : `in ${u.in_days} day${u.in_days === 1 ? '' : 's'}`})`).join(', ') + '.'] : [],
+        ...Object.values(d.events.kinds).map((k) => k.range_x
+          ? `${k.name}, ${k.cases} past days${k.few ? ' (few: rough)' : ''}: the day's range was usually ${k.range_x.p50}x a normal day, 1 in 10 over ${k.range_x.p90}x; wider than 1.5x in ${pc(k.wider_than_1_5x)} of them. The next day ${k.next_day_x}x. Median range ${k.median_range_pct}%${k.range_steps !== undefined ? ` (about ${k.range_steps} of your steps, a normal day ${k.normal_range_steps})` : ''}. Closed higher ${pc(k.up_share)}.`
+          : `${k.name}: only ${k.cases} past days with dates, too few to say.`)] })) : null,
+
     d && d.gaps && d.gaps.ok ? h(Card, null,
       h(Label, null, 'Gaps (open against the previous close)'),
       h(Lines, { rows: [
