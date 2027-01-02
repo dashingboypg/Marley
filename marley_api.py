@@ -526,14 +526,20 @@ def real_account_view(api_key: str, api_secret: str) -> dict:
         equity = float((resp.get("meta") or {}).get("net_equity"))      # Delta's own total account value (wallet + open P&L)
     except (TypeError, ValueError):
         equity = None
-    best = None
+    best, best_usd, usd_total, usd_seen = None, None, 0.0, False
     for r in rows:
         try:
             bal = float(r.get("balance") or 0)
         except (TypeError, ValueError):
             continue
+        if str(r.get("asset_symbol") or r.get("symbol") or "").upper() in ("USD", "USDT", "USDC"):
+            usd_total, usd_seen = usd_total + bal, True                  # dollar assets add up; other coins would need a price
+            if best_usd is None or bal > best_usd[0]:
+                best_usd = (bal, r)
         if best is None or bal > best[0]:
             best = (bal, r)
+    if best_usd is not None:
+        best = best_usd                                                   # the dollar wallet is the one margin is taken from
     if best is None:
         return {"asset": "", "balance": 0.0, "available": 0.0, "equity": equity}
     bal, r = best
@@ -542,17 +548,20 @@ def real_account_view(api_key: str, api_secret: str) -> dict:
     except (TypeError, ValueError):
         avail = bal
     return {"asset": str(r.get("asset_symbol") or r.get("symbol") or ""), "balance": round(bal, 4), "available": round(avail, 4),
-            "equity": None if equity is None else round(equity, 4)}
+            "wallet_total": round(usd_total if usd_seen else bal, 4), "equity": None if equity is None else round(equity, 4)}
 
 
 def projected_need(held: int, entry: float, price: float, step: float, max_position: int, floor: float,
-                   leverage: float, contract: float, cushion: float = 0.1) -> dict:
+                   leverage: float, contract: float, cushion: float = 0.1, anchor: Optional[float] = None) -> dict:
     """What a bot may still need if the price falls until it holds Max Position lots (or hits its floor):
-    the loss on all of them at the lowest buy, plus the margin on those lots valued at that price, plus a cushion."""
+    the loss on all of them at the lowest buy, plus the margin on those lots valued at that price, plus a cushion.
+    With the bot's `anchor` the future buys sit on its own grid (anchor - k*step); without it, one step apart below the price."""
     held = max(0, int(held))
     entry = entry if entry and entry > 0 else price
     levels = []
     p = price - step
+    if anchor and anchor > 0 and step > 0:
+        p = anchor + math.floor((price - anchor) / step - 1e-9) * step           # the grid level just below the price
     while step > 0 and len(levels) < max(0, max_position - held) and p > 0 and p >= (floor or 0):
         levels.append(p)
         p -= step
@@ -1186,8 +1195,12 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
             led = read_ledger(other)
             held = ledger_numbers(led)["held_lots"] if led else 0
             entry = 0.0
+        try:
+            anchor = float((read_ledger(other) or {}).get("anchor") or 0) or None       # the bot's own buy grid
+        except (TypeError, ValueError):
+            anchor = None
         return held, projected_need(held, entry, oprice, float(d0.get("step")), int(float(d0.get("max_position") or 0)),
-                                    float(d0.get("floor_price") or 0), float(d0.get("leverage") or 1), oc)
+                                    float(d0.get("floor_price") or 0), float(d0.get("leverage") or 1), oc, anchor=anchor)
 
     # ---- profit per day (all of this login's bots, or one bot)
     @app.get("/api/daily")
@@ -1224,7 +1237,8 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
                 continue
             try:
                 av = account_view(key, secret)
-                row.update({"balance": av["balance"], "available": av["available"], "asset": av.get("asset"), "equity": av.get("equity")})
+                row.update({"balance": av["balance"], "available": av["available"], "asset": av.get("asset"), "equity": av.get("equity"),
+                            "wallet_total": av.get("wallet_total", av["balance"])})
             except Exception:
                 row["error"] = "Could not read the balance from Delta."
             for n, d0 in running:
@@ -1276,7 +1290,7 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
                "totals": {"balance": round(sum(a["balance"] for a in accounts if a["balance"] is not None), 2),
                           "equity": (round(sum(a["equity"] for a in accounts), 2)          # Delta's own figure when it gives one
                                      if accounts and all(a.get("equity") is not None for a in accounts) else
-                                     round(sum(a["balance"] for a in accounts if a["balance"] is not None) + (sum(upls) if upls else 0.0), 2)),
+                                     round(sum(a.get("wallet_total", a["balance"]) for a in accounts if a["balance"] is not None) + (sum(upls) if upls else 0.0), 2)),
                           "equity_from": "delta" if accounts and all(a.get("equity") is not None for a in accounts) else "estimate",
                           "upl": round(sum(upls), 2) if upls else None,
                           "positions": sum(1 for b in bots.values() if b.get("lots")),

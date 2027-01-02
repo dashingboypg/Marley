@@ -196,18 +196,17 @@ export default function Account({ username, admin, bots, onToken, onLogout, onCh
   }
 
   return h(ScrollView, { style: { flex: 1 }, contentContainerStyle: { padding: PAD }, keyboardShouldPersistTaps: 'handled' },
-    h(Card, null,
-      h(Label, null, 'Signed in as'), h(T, { bold: true, size: 18 }, username),
-      h(Gap, { n: 10 }), h(Btn, { title: 'Sign out', kind: 'ghost', onPress: onLogout })),
+    h(Card, null, h(Label, null, 'Signed in as'), h(T, { bold: true, size: 18 }, username)),
     msg ? h(Msg, { kind: msg.kind }, msg.text) : null,
     h(Card, null,
       h(Label, null, 'Your accounts'), h(Gap, { n: 8 }),
       bots.length === 0 ? h(T, { color: C.dim }, 'None yet.') : bots.map((b) => h(Row, { key: b.name, style: { justifyContent: 'space-between', paddingVertical: 6 } },
         h(Row, null, h(Dot, { on: b.running }), h(T, null, b.name)),
         h(Btn, { title: 'Remove', kind: 'ghost', onPress: () => remove(b.name), style: { paddingVertical: 6 } })))),
-    h(AddAccount, { onKeysAdded }),
     admin ? h(Invites) : null,
     h(ChangePassword, { onToken }),
     h(AppUpdate),
-    admin ? h(ServerUpdate) : null);
+    admin ? h(ServerUpdate) : null,
+    h(AddAccount, { onKeysAdded }),
+    h(Card, null, h(Btn, { title: 'Sign out', kind: 'ghost', onPress: onLogout })));
 }

@@ -831,3 +831,29 @@ def test_moves_endpoint_accepts_start_price_mode():
     r = c.get("/api/moves?symbol=SOXLBUSD&size=1&days=1&candle=3m", headers=h)
     assert r.get_json()["from_start"] is False
 
+
+
+def test_projected_need_on_the_bots_own_grid():
+    on_lattice = m.projected_need(0, 0, 10.3, 1, 3, 0, 1, 1, anchor=10.0)     # grid levels 10, 9, 8 (price 10.3 is between 10 and 11)
+    assert on_lattice["lots"] == 3 and on_lattice["lowest"] == 8.0
+    plain = m.projected_need(0, 0, 10.3, 1, 3, 0, 1, 1)                       # no anchor: 9.3, 8.3, 7.3
+    assert abs(plain["lowest"] - 7.3) < 1e-9
+    below = m.projected_need(0, 0, 9.5, 1, 2, 0, 1, 1, anchor=12.0)           # anchor above the price: levels 9, 8
+    assert below["lowest"] == 8.0
+
+
+def test_wallet_total_adds_the_dollar_assets():
+    class R:
+        def __init__(self, *a, **k): pass
+        def request(self, *a, **k):
+            return {"result": [{"asset_symbol": "USD", "balance": "100", "available_balance": "60"},
+                               {"asset_symbol": "USDT", "balance": "40", "available_balance": "40"},
+                               {"asset_symbol": "BTC", "balance": "0.5", "available_balance": "0.5"}], "meta": {}}
+    import delta_adapter
+    old = delta_adapter.DeltaClient
+    delta_adapter.DeltaClient = R
+    try:
+        v = m.real_account_view("k", "s")
+    finally:
+        delta_adapter.DeltaClient = old
+    assert v["wallet_total"] == 140.0 and v["equity"] is None and v["asset"] == "USD" and v["balance"] == 100.0

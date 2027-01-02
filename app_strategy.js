@@ -138,12 +138,14 @@ export default function Strategy({ names, bots, refreshBots, onOpenBot }) {
     const p = cyclesNet({ cycles: r.cycles, vol: r.cycle_vol, lotsPerLevel: lotsPer, step, counter, contract });
     const real = Math.min(days, r.history_days || days);                    // days of history really there
     const cap = capitalOf({ peakCost: r.peak_cost, contract, lotsPerLevel: lotsPer });
-    return { cycles: r.cycles, profit: p, perDay: perDay(p, real), ret: returnPct(p, cap), cap, days, lots: r.max_lots * lotsPer, short: real < days - 1 ? Math.max(1, Math.round(real)) : 0 };
+    return { cycles: r.cycles, profit: p, perDay: perDay(p, real), ret: returnPct(p, cap), cash: lev > 1 ? cap / lev : null, retCash: lev > 1 ? returnPct(p, cap / lev) : null, cap, days, lots: r.max_lots * lotsPer, short: real < days - 1 ? Math.max(1, Math.round(real)) : 0 };
   };
   const e30 = est(r30, 30), e365 = est(r365, 365);
   const atPrice = plan && plan.fits && contract && price ? paperLossAt({ top, step, levels: plan.levels, price, contract, lotsPerLevel: lotsPer }) : null;
   const pass = plan && plan.fits && contract ? onePassNet({ top, step, levels: plan.levels, contract, lotsPerLevel: lotsPer, counter }) : 0;
-  const retLine = (e) => (e.ret === null || e.ret === undefined ? null : h(T, { color: C.sky, size: 13 }, `Estimated return ${e.ret}% on max capital, ${periodName(e.days)}`));
+  const retLine = (e) => (e.ret === null || e.ret === undefined ? null : h(View, null,
+    h(T, { color: C.sky, size: 13 }, `Estimated return ${e.ret}% on max capital (the cost of the lots), ${periodName(e.days)}`),
+    e.retCash === null || e.retCash === undefined ? null : h(T, { color: C.sky, size: 13 }, `On your own cash at ${lev}x leverage (about ${money(e.cash, 0)} of margin): ${e.retCash}%, before the cushion`)));
   const since = (e, name) => (e.short ? `${name} (only ${e.short} day${e.short === 1 ? '' : 's'} of history)` : name);
 
   return h(View, { style: { flex: 1 } }, h(ScrollView, { style: { flex: 1 }, contentContainerStyle: { padding: PAD }, keyboardShouldPersistTaps: 'handled' },

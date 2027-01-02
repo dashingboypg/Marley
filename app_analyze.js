@@ -17,6 +17,7 @@ export default function Analyze({ symbols, names }) {
   const [days, setDays] = useState('7');
   const [candle, setCandle] = useState('3m');
   const [fromStart, setFromStart] = useState(true);        // true: a bot started at the first price (no lots above it); false: the grid covers the whole high-to-low range
+  const [lev, setLev] = useState('');                 // optional: shows the return on your own cash at this leverage
   const [counter, setCounter] = useState('');          // blank = the same as the move size
   const [bottom, setBottom] = useState('');
   const [mostLots, setMostLots] = useState('');
@@ -102,6 +103,7 @@ export default function Analyze({ symbols, names }) {
       h(InstrumentPicker, { label: 'Instrument', value: symbol, mine, onChange: (v) => { setSymbol(v); setRep(null); } }),
       h(Field, { label: 'Move size (price units)', value: size, onChangeText: setSize, keyboard: 'decimal-pad' }),
       h(Field, { label: 'Counter step (blank = same as move size)', value: counter, onChangeText: setCounter, keyboard: 'decimal-pad' }),
+      h(Field, { label: 'Leverage (optional, for the return on your cash)', value: lev, onChangeText: setLev, keyboard: 'decimal-pad' }),
       h(Field, { label: 'Lots per level (order size)', value: orderSize, onChangeText: setOrderSize, keyboard: 'numeric' }),
       h(Label, { style: { marginBottom: 6 } }, 'Days back'),
       h(Row, { style: { flexWrap: 'wrap' } }, DAYS.map(([d, t]) => h(Chip, { key: d, title: t, on: d === days, onPress: () => setDays(d) }))),
@@ -154,7 +156,8 @@ export default function Analyze({ symbols, names }) {
           h(View, { style: { flex: 1 } }, h(Label, null, 'Max lots'), h(T, { bold: true, size: 18 }, String(maxLots))),
           h(View, { style: { flex: 1 } }, h(Label, null, 'Max capital'), h(T, { bold: true, size: 18 }, money(maxCap, 0))),
           h(View, { style: { flex: 1 } }, h(Label, null, 'Held at end'), h(T, { bold: true, size: 18 }, String(rep.held_end * P.lots)))),
-        ret === null ? null : h(T, { color: C.sky, bold: true, style: { marginTop: 10 } }, `Estimated return ${ret}% on max capital, ${periodName(P.days)}${shortHist ? `, only ${shortHist} day${shortHist === 1 ? '' : 's'} of history` : ''}`),
+        ret !== null && num(lev) > 1 ? h(T, { color: C.sky, style: { marginTop: 10 } }, `On your own cash at ${num(lev)}x (about ${money(maxCap / num(lev), 0)} of margin): ${returnPct(net, maxCap / num(lev))}%`) : null,
+        ret === null ? null : h(T, { color: C.sky, bold: true, style: { marginTop: 10 } }, `Estimated return ${ret}% on max capital (the cost of the lots), ${periodName(P.days)}${shortHist ? `, only ${shortHist} day${shortHist === 1 ? '' : 's'} of history` : ''}`),
         heldLoss === null ? null : h(T, { color: C.dim, size: 13, style: { marginTop: 6 } }, `At the end ${rep.held_end * P.lots} lots are still held. At ${px(rep.last)} they are ${heldLoss >= 0 ? 'down' : 'up'} ${money(Math.abs(heldLoss), 0)} on paper.`),
         rep.res === '1h' || rep.res === '1d' ? h(T, { color: C.dim, size: 12, style: { marginTop: 6 } }, 'Big candles hide the moves inside them, so this counts fewer cycles than really happen.') : null) :
         h(Card, null, h(Field, { label: 'One lot = how much of the underlying?', value: lotSize, onChangeText: setLotSize, keyboard: 'decimal-pad' })),
