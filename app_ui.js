@@ -102,6 +102,11 @@ export function Icon({ name, color = '#8ea0bd', size = 26 }) {
         h(View, { key: 'b', style: { width: 3 * u, height: 8 * u, backgroundColor: color } }),
         h(View, { key: 'c', style: { width: 8 * u, height: 8 * u, borderRadius: 4 * u, borderWidth: 3 * u, borderColor: color } })]);
   }
+  if (name === 'eye') {                                              // outlook: an eye
+    return box({ width: size, height: size, alignItems: 'center', justifyContent: 'center' },
+      h(View, { style: { width: 24 * u, height: 14 * u, borderRadius: 7 * u, borderWidth: 3 * u, borderColor: color, alignItems: 'center', justifyContent: 'center' } },
+        h(View, { style: { width: 6 * u, height: 6 * u, borderRadius: 3 * u, backgroundColor: color } })));
+  }
   if (name === 'back') return h(Text, { style: { color, fontSize: size * 1.5, lineHeight: size * 1.5, marginTop: -4 } }, '\u2039');
   return null;
 }

@@ -28,6 +28,7 @@ from flask import Flask, jsonify, request, g
 from botstore import BotStore
 from candles import RES_SECONDS
 from onetime import RealOneTime, build_plan, parse_side, batch_id, DEFAULT_ROUND, _num
+import outlook as outlook_mod
 from formulas import CANDLE_SIZES, DEFAULT_CANDLE, history_days, keep_at_least, level_count, range_cycles
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
@@ -1405,6 +1406,135 @@ def create_app(secrets_client=None, bot_runner: Callable = run_bot, active: Call
                         "max_lots": sim["max_lots"], "peak_cost": round(sim["peak_cost"], 4), "held_end": sim["held_end"],
                         "held_cost": round(sim["held_cost"], 4), "levels": sim["levels"],
                         "history_days": round(history_days(cs, RES_SECONDS[DEFAULT_CANDLE]), 2)})
+
+
+    # ---- Outlook: what happened before (counts over past candles, never a forecast)
+    _outlook_cache: Dict[tuple, tuple] = {}
+
+    def _qnum(name, lo=None):
+        v = request.args.get(name)
+        if v in (None, ""):
+            return None
+        x = float(v)
+        if lo is not None and not (x > lo):
+            raise ValueError(name)
+        return x
+
+    @app.get("/api/outlook")
+    @auth
+    def outlook_view():
+        sym = request.args.get("symbol", "").upper()
+        if not SYM_RE.match(sym):
+            return err("bad symbol")
+        try:
+            top, bottom, step, counter = _qnum("top", 0), _qnum("bottom", 0), _qnum("step", 0), _qnum("counter", 0)
+            leverage, balance = _qnum("leverage", 0) or 1.0, _qnum("balance")
+            lots = max(1, int(float(request.args.get("lots") or 1)))
+        except ValueError:
+            return err("top, bottom, step, counter, leverage and lots must be numbers above 0")
+        key = (sym, top, bottom, step, counter, leverage, balance, lots, int(time.time() // 600))
+        hit = _outlook_cache.get(key)
+        if hit:
+            return jsonify(hit[0])
+        try:
+            days_c = get_candles(candle_fetcher, sym, "1d", 1100)
+        except Exception as e:
+            return err(f"could not get candles: {type(e).__name__}", 502)
+        if not days_c or len(days_c) < 40:
+            return err("not enough history for that symbol (about 40 days are needed)", 404)
+        try:
+            hrs = get_candles(candle_fetcher, sym, "1h", 90)
+        except Exception:
+            hrs = []
+        try:
+            px_now = price(sym)
+        except Exception:
+            px_now = None
+        try:
+            cv = contract(sym)
+        except Exception:
+            cv = None
+        out = outlook_mod.build(days_c, hrs, px_now or days_c[-1][4], top, bottom, step, counter, cv, lots, leverage, balance)
+        out["symbol"] = sym
+        try:                                              # one line a day per instrument, scored once 30 days have passed
+            ent = outlook_mod.log_entry(out, sym, today_ist(), int(time.time()))
+            if ent:
+                lp = os.path.join(API_DIR, "outlook_log.json")
+                try:
+                    lg = json.load(open(lp))
+                except (OSError, ValueError):
+                    lg = []
+                if not any(x["symbol"] == sym and x["date"] == ent["date"] for x in lg):
+                    lg = (lg + [ent])[-2000:]
+                    json.dump(lg, open(lp + ".tmp", "w"))
+                    os.replace(lp + ".tmp", lp)
+        except Exception:
+            pass
+        if len(_outlook_cache) > 60:
+            _outlook_cache.clear()
+        _outlook_cache[key] = (out,)
+        return jsonify(out)
+
+    @app.get("/api/outlook/log")
+    @auth
+    def outlook_log():
+        """How the odds the app showed turned out once their 30 days were over."""
+        try:
+            lg = json.load(open(os.path.join(API_DIR, "outlook_log.json")))
+        except (OSError, ValueError):
+            lg = []
+        cands = {}
+        for sym in {x["symbol"] for x in lg}:
+            try:
+                cands[sym] = get_candles(candle_fetcher, sym, "1d", 200)
+            except Exception:
+                pass
+        res = outlook_mod.score_log(lg, cands, 30, int(time.time()))
+        res["since"] = min((x["date"] for x in lg), default=None)
+        return jsonify(res)
+
+    @app.get("/api/bots/<name>/reality")
+    @auth
+    def outlook_reality(name):
+        """What the bot really did on the days the server recorded, against the same grid replayed on past candles."""
+        if not owned(name):
+            return err("no such bot", 404)
+        try:
+            low = {k.lower(): v for k, v in sec().get(name).items()}
+            sym = str(low.get("symbol") or "").upper()
+            step = float(low.get("step"))
+            counter = float(low.get("counter_step") or step)
+            floor = float(low.get("floor_price") or 0) or None
+            lots = max(1, int(float(low.get("order_size") or 1)))
+        except Exception:
+            return err("this bot has no step set yet", 404)
+        today = today_ist()
+        rows = [r for r in daily_list([name], 60)["days"] if r["date"] < today]
+        if len(rows) < 2:
+            return jsonify({"ok": False, "reason": "needs at least 2 finished days of the bot's own records"})
+        rows = rows[:30]
+        first = min(r["date"] for r in rows)
+        start = int(datetime.datetime.strptime(first, "%Y-%m-%d").replace(tzinfo=IST).timestamp())
+        end = int(datetime.datetime.strptime(today, "%Y-%m-%d").replace(tzinfo=IST).timestamp())
+        try:
+            cs = [c for c in get_candles(candle_fetcher, sym, "3m", (time.time() - start) / 86400 + 1) if start <= c[0] < end]
+            cv = contract(sym)
+        except Exception as e:
+            return err(f"could not get candles: {type(e).__name__}", 502)
+        if not cs or not cv:
+            return err("no candles for that symbol", 404)
+        hi = cs[0][1]
+        lo = max(min(c[3] for c in cs), floor or 0) if floor else min(c[3] for c in cs)
+        if level_count(hi, lo, step) > MAX_LEVELS:
+            return err("the step is too small to replay")
+        sim = range_cycles(cs, hi, lo, step, counter)
+        from formulas import cycles_net
+        est = cycles_net(sim["cycles"], sim["cycle_vol"], step, cv, lots, counter)
+        real_c, real_p = sum(r["cycles"] for r in rows), sum(r["profit"] for r in rows)
+        return jsonify({"ok": True, "symbol": sym, "days": len(rows), "from": first,
+                        "real": {"cycles": real_c, "profit": round(real_p, 2)},
+                        "replay": {"cycles": sim["cycles"], "profit": round(est, 2)},
+                        "note": "The replay starts a fresh grid at the first price of the period with no lots above it; a bot with older lots can differ."})
 
     # ---- a new bot on an account the user already has (same keys, another instrument)
     @app.post("/api/accounts/clone")

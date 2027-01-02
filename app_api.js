@@ -63,6 +63,10 @@ export const api = {
   saveSettings: (name, settings) => call('PUT', `/api/bots/${enc(name)}/settings`, { settings }),
   moves: (symbol, size, days, candle, bottom, levels, start, counter) =>
     call('GET', `/api/moves?symbol=${enc(symbol)}&size=${enc(size)}&days=${enc(days)}&candle=${enc(candle)}${bottom ? `&bottom=${enc(bottom)}` : ''}${levels ? `&levels=${enc(levels)}` : ''}${start ? '&start=1' : ''}${counter ? `&counter=${enc(counter)}` : ''}`, undefined, 240000),
+  outlook: (q) =>
+    call('GET', '/api/outlook?' + Object.entries(q).filter(([, v]) => v !== '' && v !== undefined && v !== null && v !== 0).map(([k, v]) => `${k}=${enc(v)}`).join('&'), undefined, 240000),
+  outlookLog: () => call('GET', '/api/outlook/log'),
+  reality: (name) => call('GET', `/api/bots/${enc(name)}/reality`, undefined, 240000),
   plan: (name, symbol, isNew) =>
     call('GET', `/api/bots/${enc(name)}/plan${symbol ? `?symbol=${enc(symbol)}${isNew ? '&new=1' : ''}` : ''}`),
   rangeCycles: (symbol, top, bottom, step, days, counter) =>

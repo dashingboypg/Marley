@@ -90,3 +90,17 @@ Home -> Once. Puts a buy ladder (Top down to Bottom) and/or a sell ladder (From 
 - The preview also shows the paper loss if the price fell to the lowest buy (with your lots already held), the money to keep at least (loss + margin on those lots + 10%) and your free margin against it. A short free margin warns but does not block.
 - Any Delta instrument can be used on the chosen account (instrument picker; Leverage box for the margin numbers). The "bot is running" block applies only to the instrument chosen.
 - The orders are tagged `so-`. The bots never touch them; "Cancel these orders" cancels exactly these.
+
+
+## Outlook: what happened before
+
+Home -> Outlook. Everything is a count over past daily candles (up to about 3 years), with the number of cases shown. It never says buy or sell and is not a forecast.
+
+- **After days like today:** the past days closest to today in volatility, last-week move and distance below the 30-day high (at least 5 days apart), and what followed over 7, 30 and 90 days: spread of the return, deepest dip, chance of falling 5/10/20/30% and of touching your Bottom, each against all days.
+- **Support and resistance:** price zones where swing highs and lows piled up, with touches, held and broke. **Ranges:** usual 30-day range and what came after it.
+- **Bollinger bands and a Nadaraya-Watson envelope:** what followed touches of the lower/upper band against a normal day. The envelope uses only candles up to each day (it never repaints), so it looks less flattering than the TradingView one.
+- **Your grid:** notes on step against the daily move, Bottom against the lows, range width; a stress test of the 5 worst 30-day falls on record (loss, keep at least, money left); gaps in grid steps; the step that would have returned most on the last 90 days of hourly candles.
+- **Track record:** (1) looking back: at each past point only the candles up to then are used, the 30-day odds are written down and compared with what happened (right side of 50%, calibration table, and a miss score against simply quoting normal odds); (2) live: each odds line the app shows is saved once a day per instrument (`outlook_log.json`) and scored after 30 days.
+- **Bot check:** pick a bot to replay its Step / Counter step on past candles for the days the server recorded, against what it really did.
+
+Server: `outlook.py` (pure maths, tests in `test_outlook.py`), endpoints `/api/outlook`, `/api/outlook/log`, `/api/bots/<name>/reality`.

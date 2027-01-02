@@ -34,7 +34,7 @@ jobs:
         run: |
           mkdir -p build/src build/assets
           cp app_App.js build/App.js
-          for f in theme ui api picker logic login daily home bot strategy analyze once alerts account; do cp app_$f.js build/src/$f.js; done
+          for f in theme ui api picker logic login daily home bot strategy analyze once outlook alerts account; do cp app_$f.js build/src/$f.js; done
           cp app.json build/app.json
           # the app learns which build it is, so its Update button can tell if a newer one exists
           sed -i "s/__BUILD__/${GITHUB_RUN_NUMBER}/" build/src/account.js
